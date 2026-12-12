@@ -45,12 +45,14 @@ models/*
 *.ckpt
 
 # Datasets & Experiment Outputs (keep sample_test tracked)
+data/raw_books/
 data/raw_images/*
 !data/raw_images/.gitkeep
 data/processed/*
 !data/processed/.gitkeep
 outputs/*
 !outputs/.gitkeep
+*.pdf
 runs/
 wandb/
 *.log

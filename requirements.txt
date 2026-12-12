@@ -16,6 +16,9 @@ shapely>=2.0.0
 networkx>=3.0
 easyocr>=1.7.0
 
+# Dataset Curation (PDF Textbooks & Hashing)
+pymupdf>=1.24.0
+
 # Dashboard & Local Transformers Fallback
 streamlit>=1.38.0
 transformers>=4.57.0
