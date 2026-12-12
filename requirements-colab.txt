@@ -1,0 +1,14 @@
+# Google Colab Training Stack (LoRA Fine-Tuning + YOLO + GGUF Export Prep)
+transformers>=4.57.0
+accelerate>=1.0.0
+peft>=0.14.0
+bitsandbytes>=0.45.0
+datasets>=3.0.0
+trl>=0.14.0
+ultralytics>=8.3.0
+qwen-vl-utils>=0.0.8
+huggingface_hub>=0.28.0
+pyyaml>=6.0.0
+pillow>=10.0.0
+shapely>=2.0.0
+networkx>=3.0

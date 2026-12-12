@@ -1,0 +1,56 @@
+# Python / Virtual Environments
+.venv/
+venv/
+env/
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.installed.cfg
+*.egg
+build/
+dist/
+
+# Test, Lint & Type-Check Caches
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.coverage
+htmlcov/
+
+# Jupyter & Colab Checkpoints
+.ipynb_checkpoints/
+**/.ipynb_checkpoints/
+
+# Environment & Secrets
+.env
+.env.*
+!.env.example
+
+# Editor & OS Artifacts
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+
+# Model Weights & Binary Checkpoints
+models/*
+!models/.gitkeep
+*.pt
+*.pth
+*.onnx
+*.gguf
+*.bin
+*.safetensors
+*.ckpt
+
+# Datasets & Experiment Outputs (keep sample_test tracked)
+data/raw_images/*
+!data/raw_images/.gitkeep
+data/processed/*
+!data/processed/.gitkeep
+outputs/*
+!outputs/.gitkeep
+runs/
+wandb/
+*.log
