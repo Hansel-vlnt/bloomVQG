@@ -46,6 +46,11 @@ models/*
 
 # Datasets & Experiment Outputs (keep sample_test tracked)
 data/raw_books/
+data/hf_raw/
+data/circuit_raw/
+data/circuit_yolo/
+data/test_locked/images/
+data/datasets/
 data/raw_images/*
 !data/raw_images/.gitkeep
 data/processed/*
