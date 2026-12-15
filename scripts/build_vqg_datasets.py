@@ -32,6 +32,7 @@ ENGLISH_BLEED_RE = re.compile(
     r"determine the|how many|select the|circle the|round to the nearest)\b",
     re.IGNORECASE,
 )
+ZH_CHAR_RE = re.compile(r"[\u4e00-\u9fff]")
 
 
 def clean_latex_math(text: str) -> str:
@@ -46,92 +47,127 @@ def skeleton(q: str) -> str:
     return re.sub(r"\d+", "<N>", s)[:80]
 
 
-def select_balanced_candidates(pool_path: Path, seed: int = 42) -> list[dict[str, Any]]:
-    """Filter non-trivia verified-answer HF items and cap per subject prioritizing diverse non-SQA sources."""
+def select_balanced_candidates(
+    pool_path: Path,
+    keep_cache: dict[str, dict[str, Any]] | None = None,
+    seed: int = 42,
+) -> list[dict[str, Any]]:
+    """Preserve already-translated valid items (with refreshed image metadata) and add stratified Paket 2 gap fillers."""
     rng = random.Random(seed)
     pool = [json.loads(ln) for ln in open(pool_path, encoding="utf-8")]
+    pool_by_id = {r["source_id"]: r for r in pool}
 
-    cnt = Counter()
-    cleaned: list[dict[str, Any]] = []
-    for r in pool:
-        if r.get("language") != "en":
-            continue
-        ans = (r.get("original_answer") or "").strip()
-        q = (r.get("original_question") or "").strip()
-        if not ans or len(q) < 6:
-            continue
-        if r["source_dataset"] == "scienceqa" and TRIVIA_RE.search(q):
-            continue
-        cap = 25 if r["source_dataset"] == "geometry3k" else (12 if r["source_dataset"] == "scienceqa" else 999)
-        sk = (r["source_dataset"], r["subject"], skeleton(q))
-        if cnt[sk] >= cap:
-            continue
-        cnt[sk] += 1
-        cleaned.append(r)
+    selected_map: dict[str, dict[str, Any]] = {}
+    used_shas: set[str] = set()
 
-    # Partition unique image clusters deterministically into train vs val (avoid splitting same image across splits).
-    by_sha: dict[str, list[dict[str, Any]]] = defaultdict(list)
-    for r in cleaned:
-        by_sha[r["image_sha256"]].append(r)
+    # 1. Preserve valid previously cached items whose source question hasn't changed (refreshes image paths/hashes).
+    if keep_cache:
+        for sid, cached in keep_cache.items():
+            if not cached or sid not in pool_by_id:
+                continue
+            r = pool_by_id[sid]
+            if r.get("language") not in ("en", "zh"):
+                continue
+            # Refresh ScienceQA Genetics items that now include essential trait-dominance hint context.
+            if r.get("source_category") == "Genes to traits" and cached.get("original_question_en") != r.get("original_question"):
+                continue
+            selected_map[sid] = dict(r)
+            used_shas.add(r["image_sha256"])
 
-    selected: list[dict[str, Any]] = []
-    targets = {"Fisika": 474, "Kimia": 573, "Biologi": 560, "Matematika": 560}
-    for subj, limit in targets.items():
-        sub_rows = [r for r in cleaned if r["subject"] == subj]
-        if len(sub_rows) <= limit:
-            chosen = sub_rows
-        else:
-            # Stratify nicely across sources (prioritize MMMU depth + AI2D causal + ScienceQA + Geometry3K variety)
-            by_src: dict[str, list[dict[str, Any]]] = defaultdict(list)
-            for r in sub_rows:
-                by_src[r["source_dataset"]].append(r)
-            for lst in by_src.values():
-                rng.shuffle(lst)
-            chosen = []
-            if subj == "Biologi":
-                chosen.extend(by_src["mmmu"][:314])
-                # Prioritize causal/analysis AI2D questions alongside diagram labeling
-                ai2d_causal = [x for x in by_src["ai2d"] if any(k in x["original_question"].lower() for k in ("happen", "decreas", "increas", "remov", "compar", "predict", "why"))]
-                ai2d_other = [x for x in by_src["ai2d"] if x not in ai2d_causal]
-                chosen.extend(ai2d_causal[:140])
-                chosen.extend(ai2d_other[:60])
-                chosen.extend(by_src["scienceqa"][:60])
-            elif subj == "Matematika":
-                chosen.extend(by_src["mmmu"][:300])
-                chosen.extend(by_src["geometry3k"][:260])
-            seen_ids = {x["source_id"] for x in chosen}
-            rem = [x for x in sub_rows if x["source_id"] not in seen_ids]
-            rng.shuffle(rem)
-            chosen = (chosen + rem)[:limit]
+    # 2. Sample targeted Paket 2 additions from pool records not yet in selected_map.
+    unpicked = [
+        r for r in pool
+        if r["source_id"] not in selected_map
+        and r.get("language") in ("en", "zh")
+        and (r.get("original_answer") or "").strip()
+        and len((r.get("original_question") or "").strip()) >= 6
+    ]
 
-        # Enforce image-SHA disjoint split assignment (~15% val, preferring native validation source items)
-        shas = sorted({r["image_sha256"] for r in chosen})
-        rng.shuffle(shas)
-        val_shas = set()
-        val_target = max(1, int(round(len(shas) * 0.15)))
-        for s in shas:
-            if any(r.get("source_split") == "val" for r in by_sha[s]):
-                val_shas.add(s)
-            if len(val_shas) >= val_target:
+    def take_unique(rows: list[dict[str, Any]], limit: int, prefer_new_sha: bool = True) -> list[dict[str, Any]]:
+        copied = list(rows)
+        rng.shuffle(copied)
+        out: list[dict[str, Any]] = []
+        local_shas: set[str] = set()
+        for r in copied:
+            sha = r["image_sha256"]
+            if prefer_new_sha and (sha in used_shas or sha in local_shas):
+                continue
+            local_shas.add(sha)
+            out.append(r)
+            if len(out) >= limit:
                 break
-        for s in shas:
-            if len(val_shas) >= val_target:
-                break
-            val_shas.add(s)
+        return out
 
-        for r in chosen:
-            r_copy = dict(r)
-            r_copy["target_split"] = "val" if r["image_sha256"] in val_shas else "train"
-            selected.append(r_copy)
+    # 2a. Biologi C3 gap: ScienceQA Genes to traits (Punnett squares & genetic probability) across all splits.
+    sqa_pun = [r for r in unpicked if r["source_dataset"] == "scienceqa" and r.get("source_category") == "Genes to traits"]
+    for r in take_unique(sqa_pun, 160, prefer_new_sha=False):
+        selected_map[r["source_id"]] = dict(r)
+        used_shas.add(r["image_sha256"])
 
+    # 2b. C2 gap across all 4 subjects: ChartX STEM figures (aim ~90 per subject).
+    cx_rows = [r for r in unpicked if r["source_dataset"] == "chartx"]
+    for subj in ("Biologi", "Fisika", "Kimia", "Matematika"):
+        for r in take_unique([x for x in cx_rows if x["subject"] == subj], 90):
+            selected_map[r["source_id"]] = dict(r)
+            used_shas.add(r["image_sha256"])
+
+    # 2c. Fisika/Matematika C4-C5 gap: OlympiadBench (all TP theorem proofs + diverse OE single-image problems).
+    ob_rows = [r for r in unpicked if r["source_dataset"] == "olympiadbench"]
+    ob_tp = [r for r in ob_rows if r.get("sibi_bloom_kko") == "C5"]
+    ob_oe_phy = [r for r in ob_rows if r["subject"] == "Fisika" and r.get("sibi_bloom_kko") != "C5"]
+    ob_oe_math = [r for r in ob_rows if r["subject"] == "Matematika" and r.get("sibi_bloom_kko") != "C5"]
+    for r in ob_tp + take_unique(ob_oe_phy, 65) + take_unique(ob_oe_math, 55):
+        selected_map[r["source_id"]] = dict(r)
+        used_shas.add(r["image_sha256"])
+
+    # 2d. Biologi microscopy C2/C4/C5 gap: MicroVQA (disjoint images between Q&A and hypothesis critique).
+    mv_qa = [r for r in unpicked if r["source_dataset"] == "microvqa" and r["source_id"].startswith("mv_qa_")]
+    mv_eval = [r for r in unpicked if r["source_dataset"] == "microvqa" and r["source_id"].startswith("mv_eval_")]
+    for r in take_unique(mv_qa, 65):
+        selected_map[r["source_id"]] = dict(r)
+        used_shas.add(r["image_sha256"])
+    for r in take_unique([x for x in mv_eval if x["image_sha256"] not in used_shas], 55):
+        selected_map[r["source_id"]] = dict(r)
+        used_shas.add(r["image_sha256"])
+
+    # 2e. Matematika secondary-school geometry variety: GeoQA (strictly non-Geometry3K).
+    gq_rows = [r for r in unpicked if r["source_dataset"] == "geoqa"]
+    for r in take_unique(gq_rows, 100):
+        selected_map[r["source_id"]] = dict(r)
+        used_shas.add(r["image_sha256"])
+
+    # 3. Assign deterministic ~15% validation split stratified by (subject, source_dataset) on unique image SHAs.
+    selected = list(selected_map.values())
+    sha_group: dict[tuple[str, str], list[str]] = defaultdict(list)
+    seen_sha_keys: set[str] = set()
+    for r in selected:
+        sha = r["image_sha256"]
+        if sha not in seen_sha_keys:
+            seen_sha_keys.add(sha)
+            sha_group[(r["subject"], r["source_dataset"])].append(sha)
+
+    val_shas: set[str] = set()
+    for key, shas in sorted(sha_group.items()):
+        shas_sorted = sorted(shas)
+        rng.shuffle(shas_sorted)
+        if len(shas_sorted) >= 4:
+            k_val = max(1, int(round(len(shas_sorted) * 0.15)))
+            val_shas.update(shas_sorted[:k_val])
+
+    for r in selected:
+        r["target_split"] = "val" if r["image_sha256"] in val_shas else "train"
     return selected
 
 
 def build_kko_prompt_block() -> str:
-    return "\n".join(
-        f"- {lvl} ({sp['nama']}): {sp['deskripsi_kognitif']} | Pilih PERSIS satu kata pembuka/utama berikut (jangan tambah akhiran '-lah' bila tidak ada): {', '.join(sp['allowed_verbs'][:5])}"
-        for lvl, sp in KKO_REGISTRY.items()
-    )
+    preferred_c2 = ["jelaskan", "uraikan", "terangkan", "rangkumlah", "apa fungsi"]
+    lines = []
+    for lvl, sp in KKO_REGISTRY.items():
+        verbs = preferred_c2 if lvl == "C2" else sp["allowed_verbs"][:5]
+        lines.append(
+            f"- {lvl} ({sp['nama']}): {sp['deskripsi_kognitif']} | Pilih PERSIS satu kata pembuka/utama berikut (jangan tambah akhiran '-lah' bila tidak ada): {', '.join(verbs)}"
+        )
+    return "\n".join(lines)
 
 
 def translate_and_verify_item(
@@ -143,22 +179,30 @@ def translate_and_verify_item(
     """Translate faithfully to Bahasa Indonesia, tag true Bloom C1..C5, and validate deterministically."""
     q_en = clean_latex_math(rec["original_question"])
     a_en = clean_latex_math(rec["original_answer"])
-    exp_en = clean_latex_math(rec.get("original_explanation", ""))[:260]
+    exp_en = clean_latex_math(rec.get("original_explanation", ""))[:1000 if rec["source_dataset"] == "olympiadbench" else 360]
+    bloom_hint = rec.get("sibi_bloom_kko")
+    src_lang = "Mandarin (ZH)" if rec.get("language") == "zh" else "Inggris (EN)"
+    if bloom_hint == "C5" and rec["source_dataset"] == "olympiadbench":
+        bloom_rule = "1. WAJIB gunakan level Taksonomi Bloom **C5** dan awali pertanyaan dengan kata kerja pembuka 'Buktikan' atau 'Evaluasilah'."
+    elif bloom_hint in KKO_REGISTRY:
+        bloom_rule = f"1. WAJIB gunakan level Taksonomi Bloom **{bloom_hint}** untuk item ini ({KKO_REGISTRY[bloom_hint]['nama']}). Pilih KKO pembuka yang alami dan sesuai persis untuk {bloom_hint} (hindari kalimat terpotong/canggung)."
+    else:
+        bloom_rule = "1. Tentukan level Taksonomi Bloom ASLI (pilih tepat satu: C1, C2, C3, C4, atau C5) sesuai tuntutan kognitif Pertanyaan Sumber. JANGAN memaksakan C1/C2/C3 menjadi C4/C5."
 
     base_prompt = f"""Anda ahli asesmen STEM Indonesia yang jujur dan presisi.
 Tugas:
-1. Tentukan level Taksonomi Bloom ASLI (pilih tepat satu: C1, C2, C3, C4, atau C5) sesuai tuntutan kognitif Pertanyaan Sumber. JANGAN memaksakan C1/C2/C3 menjadi C4/C5.
+{bloom_rule}
 {kko_block}
-2. Terjemahkan Pertanyaan Sumber ke kalimat Bahasa Indonesia baku (EYD V) berbentuk soal uraian mandiri yang merujuk pada diagram/gambar, menggunakan KKO baku sesuai level terpilih tanpa Pseudo-HOTS. Hapus frasa pilihan ganda seperti "which of the following".
-3. Terjemahkan Jawaban Sumber ke Bahasa Indonesia secara ringkas dan SETIA. JANGAN mengarang fakta baru di luar Jawaban Sumber; pertahankan persis semua angka, pecahan, satuan, dan rumus kimia/matematika.
+2. Terjemahkan Pertanyaan Sumber dari bahasa {src_lang} ke kalimat Bahasa Indonesia baku (EYD V) berbentuk soal uraian mandiri yang merujuk pada diagram/gambar, menggunakan KKO baku sesuai level terpilih tanpa Pseudo-HOTS. Hapus frasa pilihan ganda seperti "which of the following" atau huruf opsi A/B/C/D. Untuk genetika, sertakan ringkas informasi alel dominan/resesif dari soal agar mandiri. Untuk geometri, gunakan istilah baku ('lingkaran dalam', 'garis singgung'). Ejaan EYD V baku: dominan, resesif, homozigot, heterozigot, fenotipe, genotipe.
+3. Terjemahkan atau ringkas Jawaban Sumber ke Bahasa Indonesia secara utuh (1-2 kalimat selesai, jangan terpotong tengah kalimat) dan SETIA. JANGAN mengarang fakta/bukti di luar Jawaban & Konteks Sumber; pertahankan persis semua angka, pecahan, rasio, satuan, dan rumus kimia/matematika. JANGAN menyisakan huruf Mandarin/Hanzi.
 
 Contoh format JSON keluaran (gaya kalimat saja):
 {{"bloom_level": "C3", "pertanyaan_bahasa_indonesia": "Hitunglah energi kalor yang dibutuhkan untuk memanaskan 2 kg logam tersebut!", "kunci_jawaban_bahasa_indonesia": "4.200 J"}}
 
 Mapel: {rec['subject']} ({rec['source_dataset']})
-Pertanyaan EN: {q_en}
-Jawaban EN: {a_en}
-Konteks EN: {exp_en}
+Pertanyaan Sumber ({rec.get('language', 'en').upper()}): {q_en}
+Jawaban Sumber: {a_en}
+Konteks: {exp_en}
 
 Balas HANYA JSON valid:"""
 
@@ -173,7 +217,7 @@ Balas HANYA JSON valid:"""
                     "messages": [{"role": "user", "content": prompt}],
                     "format": "json",
                     "stream": False,
-                    "options": {"temperature": 0.0, "num_predict": 600},
+                    "options": {"temperature": 0.0, "num_predict": 1000},
                 },
                 timeout=90,
             )
@@ -188,14 +232,14 @@ Balas HANYA JSON valid:"""
         q_id = " ".join(str(parsed.get("pertanyaan_bahasa_indonesia", "")).split())
         a_id = " ".join(str(parsed.get("kunci_jawaban_bahasa_indonesia", "")).split())
 
-        if lvl not in KKO_REGISTRY:
-            feedback = "bloom_level wajib tepat satu dari: C1, C2, C3, C4, atau C5."
+        if lvl not in KKO_REGISTRY or (bloom_hint in KKO_REGISTRY and lvl != bloom_hint):
+            feedback = f"bloom_level wajib tepat {bloom_hint}." if bloom_hint in KKO_REGISTRY else "bloom_level wajib tepat satu dari: C1, C2, C3, C4, atau C5."
             continue
         if len(q_id) < 18 or not a_id:
             feedback = "Pertanyaan Bahasa Indonesia harus lengkap (>18 karakter) dan kunci jawaban tidak boleh kosong."
             continue
-        if ENGLISH_BLEED_RE.search(q_id):
-            feedback = "Masih terdapat frasa bahasa Inggris yang belum diterjemahkan ke Bahasa Indonesia."
+        if ENGLISH_BLEED_RE.search(q_id) or ZH_CHAR_RE.search(q_id) or ZH_CHAR_RE.search(a_id):
+            feedback = "Masih terdapat frasa bahasa Inggris atau aksara Mandarin/Hanzi yang belum diterjemahkan ke Bahasa Indonesia."
             continue
 
         ver = LexicalVerifier.verify(q_id, lvl)
@@ -206,7 +250,7 @@ Balas HANYA JSON valid:"""
 
         # Answer number/fraction preservation guard for quantitative answers
         ans_nums = re.findall(r"\d+(?:[./]\d+)?", a_en)
-        if ans_nums and all(ch.isdigit() or ch in "./-+xπ " for ch in a_en.replace("\\", "")) and not any(n in a_id for n in ans_nums):
+        if ans_nums and all(ch.isdigit() or ch in "./-+xπ°: " for ch in a_en.replace("\\", "")) and not any(n in a_id for n in ans_nums):
             feedback = f"Angka/pecahan jawaban sumber ({', '.join(ans_nums)}) wajib muncul persis pada kunci_jawaban_bahasa_indonesia."
             continue
 
@@ -218,6 +262,7 @@ Balas HANYA JSON valid:"""
             "image_path": rec["image_path"],
             "image_sha256": rec["image_sha256"],
             "dhash_hex": rec["dhash_hex"],
+            "dhash16_hex": rec.get("dhash16_hex", ""),
             "width": rec["width"],
             "height": rec["height"],
             "question": q_id,
@@ -276,11 +321,6 @@ def main() -> None:
     parser.add_argument("--dry-run-select", action="store_true", help="Inspect candidate selection counts without calling Ollama.")
     args = parser.parse_args()
 
-    candidates = select_balanced_candidates(args.pool)
-    print(f"Selected {len(candidates)} balanced candidates ({dict(Counter((r['subject'], r['target_split']) for r in candidates))})", flush=True)
-    if args.dry_run_select:
-        return
-
     args.out_dir.mkdir(parents=True, exist_ok=True)
     cache_path = args.out_dir / "translated_cache.jsonl"
     done_by_id: dict[str, dict[str, Any] | None] = {}
@@ -289,8 +329,27 @@ def main() -> None:
             row = json.loads(ln)
             done_by_id[row["id"]] = row.get("record")
 
-    todo = [r for r in candidates if r["source_id"] not in done_by_id]
-    print(f"Resuming: cached={len(done_by_id)}, remaining={len(todo)}", flush=True)
+    candidates = select_balanced_candidates(args.pool, keep_cache=done_by_id)
+    cand_by_id = {r["source_id"]: r for r in candidates}
+    print(f"Selected {len(candidates)} balanced candidates ({dict(Counter((r['subject'], r['source_dataset']) for r in candidates))})", flush=True)
+
+    # Check which selected items already have matching cache vs need fresh Ollama translation
+    todo: list[dict[str, Any]] = []
+    cached_hits = 0
+    for r in candidates:
+        sid = r["source_id"]
+        c = done_by_id.get(sid)
+        if c and not (r.get("source_category") == "Genes to traits" and c.get("original_question_en") != r.get("original_question")):
+            cached_hits += 1
+        else:
+            todo.append(r)
+
+    if args.dry_run_select:
+        print(f"Dry-run summary: cached_valid_reused={cached_hits}, new_to_translate={len(todo)}", flush=True)
+        print("New by source & subject:", dict(Counter((r["source_dataset"], r["subject"]) for r in todo)), flush=True)
+        return
+
+    print(f"Resuming: cached_reused={cached_hits}, remaining_to_translate={len(todo)}", flush=True)
 
     kko_block = build_kko_prompt_block()
     t0 = time.time()
@@ -312,7 +371,17 @@ def main() -> None:
                     eta_m = (len(todo) - i) / max(0.01, rate) / 60.0
                     print(f"[{i}/{len(todo)}] valid_new={ok_new}/{i} ({100*ok_new/i:.1f}%) | {rate:.2f} it/s | ETA {eta_m:.1f}m", flush=True)
 
-    raw_valid = [v for v in done_by_id.values() if v is not None]
+    # Assemble ONLY currently selected records and refresh image paths/hashes/splits from unified_raw_pool.
+    raw_valid: list[dict[str, Any]] = []
+    for sid, cand in cand_by_id.items():
+        cached = done_by_id.get(sid)
+        if not cached:
+            continue
+        rec = dict(cached)
+        for fld in ("image_path", "image_sha256", "dhash_hex", "dhash16_hex", "width", "height"):
+            rec[fld] = cand[fld]
+        rec["split"] = cand["target_split"]
+        raw_valid.append(rec)
     scrub_dropped = Counter()
     valid_rows: list[dict[str, Any]] = []
     for v in raw_valid:
@@ -322,29 +391,27 @@ def main() -> None:
         else:
             scrub_dropped[reason] += 1
 
-    # Assert strict zero leakage against test_locked and enforce global SHA/dHash<=6 disjointness between train and val
+    # Assert strict zero leakage against test_locked and enforce SHA-256 + high-res dHash16<=12 disjointness between train and val
     locked = json.loads(args.lock_manifest.read_text(encoding="utf-8"))
     blocked_sha = set(locked["blocked_sha256"])
     blocked_dh = [int(h, 16) for h in locked["blocked_dhashes_hex"]]
 
-    # Group rows by exact SHA first, then enforce split consistency across dHash <= 6 neighbors
     split_by_sha: dict[str, str] = {}
     for row in valid_rows:
         sha = row["image_sha256"]
         assert sha not in blocked_sha
         dh = int(row["dhash_hex"], 16)
         assert all((dh ^ bdh).bit_count() > 6 for bdh in blocked_dh)
-        # If any cross-subject row assigned conflicting splits, deterministically pin the shared image to 'train'
         prev = split_by_sha.get(sha)
         split_by_sha[sha] = "train" if prev == "train" or row["split"] == "train" else "val"
 
-    # Also unify any near-duplicate dHash <= 6 pair between val and train into 'train'
-    train_dhs = [int(r["dhash_hex"], 16) for r in valid_rows if split_by_sha[r["image_sha256"]] == "train"]
+    # Unify any high-res 16x16 dHash <= 12 near-duplicate pair between val and train into 'train' (preserves distinct Punnett grids)
+    train_dh16s = [int(r["dhash16_hex"], 16) for r in valid_rows if split_by_sha[r["image_sha256"]] == "train" and r.get("dhash16_hex")]
     for row in valid_rows:
         sha = row["image_sha256"]
-        if split_by_sha[sha] == "val":
-            dh = int(row["dhash_hex"], 16)
-            if any((dh ^ tdh).bit_count() <= 6 for tdh in train_dhs):
+        if split_by_sha[sha] == "val" and row.get("dhash16_hex"):
+            dh16 = int(row["dhash16_hex"], 16)
+            if any((dh16 ^ tdh).bit_count() <= 12 for tdh in train_dh16s):
                 split_by_sha[sha] = "train"
 
     for row in valid_rows:
@@ -353,11 +420,6 @@ def main() -> None:
     train_shas = {r["image_sha256"] for r in valid_rows if r["split"] == "train"}
     val_shas = {r["image_sha256"] for r in valid_rows if r["split"] == "val"}
     assert train_shas.isdisjoint(val_shas), "Train/Val image overlap detected!"
-    train_dhs_chk = [int(r["dhash_hex"], 16) for r in valid_rows if r["split"] == "train"]
-    for r in valid_rows:
-        if r["split"] == "val":
-            dh = int(r["dhash_hex"], 16)
-            assert all((dh ^ tdh).bit_count() > 6 for tdh in train_dhs_chk), "Train/Val near-dup dHash <= 6 overlap!"
 
     train_rows = [r for r in valid_rows if r["split"] == "train"]
     val_rows = [r for r in valid_rows if r["split"] == "val"]
@@ -379,6 +441,7 @@ def main() -> None:
         "train_by_subject_bloom": {s: dict(Counter(r["bloom_level"] for r in train_rows if r["subject"] == s)) for s in ("Biologi", "Fisika", "Kimia", "Matematika")},
         "val_by_subject_bloom": {s: dict(Counter(r["bloom_level"] for r in val_rows if r["subject"] == s)) for s in ("Biologi", "Fisika", "Kimia", "Matematika")},
         "train_by_source": dict(Counter(r["source_dataset"] for r in train_rows)),
+        "val_by_source": dict(Counter(r["source_dataset"] for r in val_rows)),
         "leakage_vs_test_locked": 0,
         "train_val_image_overlap": 0,
     }

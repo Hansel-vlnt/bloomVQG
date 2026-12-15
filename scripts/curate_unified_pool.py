@@ -10,6 +10,7 @@ import json
 from pathlib import Path
 import re
 from typing import Any
+import zipfile
 
 import cv2
 import numpy as np
@@ -99,6 +100,37 @@ def classify_science_subject(text: str) -> str | None:
     return best_subj
 
 
+CX_CHEM_KW = re.compile(
+    r"\b(co2|carbon|emission|acid|ph|chemical|chemistry|methane|nitrogen|oxygen|hydrogen|ozone|"
+    r"pollut|toxic|solvent|polymer|plastic|fertilizer|compound|catalyst|sulfur|ammonia|greenhouse|recycling)\b",
+    re.IGNORECASE,
+)
+CX_PHY_KW = re.compile(
+    r"\b(energy|power|watt|solar|wind|hydro|electricity|volt|current|speed|velocity|temperature|heat|"
+    r"thermal|force|physics|kinetic|nuclear|radiation|wave|frequency|astronomy|quantum|turbine|grid|kilowatt|joule)\b",
+    re.IGNORECASE,
+)
+CX_BIO_KW = re.compile(
+    r"\b(disease|patient|mortality|vaccine|medicine|cell|gene|protein|species|biodiversity|forest|crop|"
+    r"livestock|yield|ecosystem|fish|insect|plant|bacteria|virus|agriculture|soil|water quality|diabetes|cancer|obesity|harvest)\b",
+    re.IGNORECASE,
+)
+
+
+def classify_chartx_subject(title: str, desc: str) -> str:
+    """Map STEM ChartX figures deterministically to Biologi/Fisika/Kimia, falling back to Matematika (Statistika)."""
+    text = f"{title} {desc}"
+    chem_n = len(CX_CHEM_KW.findall(text))
+    phy_n = len(CX_PHY_KW.findall(text))
+    bio_n = len(CX_BIO_KW.findall(text))
+    # Prefer Kimia when carbon/emission/pollution terms compete with energy terms
+    if chem_n >= 2 and chem_n >= bio_n:
+        return "Kimia"
+    scores = {"Fisika": phy_n, "Biologi": bio_n, "Kimia": chem_n}
+    best_subj, best_cnt = max(scores.items(), key=lambda kv: kv[1])
+    return best_subj if best_cnt >= 2 else "Matematika"
+
+
 def is_locked_leak(
     sha: str,
     dh: int,
@@ -142,7 +174,8 @@ def main() -> None:
     blocked_dhash = [int(h, 16) for h in locked["blocked_dhashes_hex"]]
     locked_pages = {(r["source_book_slug"], int(r["page"])) for r in locked["records"]}
 
-    seen_dhashes: dict[int, tuple[str, int]] = {}  # dhash -> (std_image_path, sha)
+    seen_shas: dict[str, tuple[str, str, int, int, int, int]] = {}  # sha -> (rel_path, sha, w, h, dh8, dh16)
+    g3k_dhashes: list[int] = []
     records: list[dict[str, Any]] = []
     skipped = Counter()
 
@@ -151,7 +184,9 @@ def main() -> None:
         src_tag: str,
         min_orig_side: int = 120,
         max_aspect: float = 2.8,
-    ) -> tuple[str, str, int, int, int] | None:
+        exclude_dhashes: list[int] | None = None,
+        exclude_max_hamming: int = 4,
+    ) -> tuple[str, str, int, int, int, int] | None:
         ow, oh = raw_im.size
         if min(ow, oh) < min_orig_side:
             skipped[f"{src_tag}:too_small"] += 1
@@ -168,21 +203,25 @@ def main() -> None:
         std_im.save(buf, format="PNG", optimize=True)
         png_bytes = buf.getvalue()
         sha = hashlib.sha256(png_bytes).hexdigest()
-        dh = compute_dhash(std_im)
+        dh = compute_dhash(std_im, 8)
+        dh16 = compute_dhash(std_im, 16)
         if is_locked_leak(sha, dh, blocked_sha, blocked_dhash, max_hamming=6):
             skipped[f"{src_tag}:test_leak_blocked"] += 1
             return None
-        # Deduplicate across pool by Hamming dHash <= 4
-        for prev_dh, (prev_path, prev_sha) in seen_dhashes.items():
-            if sha == prev_sha or (dh ^ prev_dh).bit_count() <= 4:
-                return prev_path, prev_sha, std_im.width, std_im.height, prev_dh
+        if exclude_dhashes and any((dh ^ edh).bit_count() <= exclude_max_hamming for edh in exclude_dhashes):
+            skipped[f"{src_tag}:excluded_near_dup"] += 1
+            return None
+        # Only exact standardized pixel-SHA matches share a stored image path (avoids grid template collisions)
+        if sha in seen_shas:
+            return seen_shas[sha]
         fname = f"{src_tag}_{sha[:16]}.png"
         fpath = img_dir / fname
         if not fpath.exists():
             fpath.write_bytes(png_bytes)
         rel_path = fpath.relative_to(ROOT_DIR).as_posix()
-        seen_dhashes[dh] = (rel_path, sha)
-        return rel_path, sha, std_im.width, std_im.height, dh
+        entry = (rel_path, sha, std_im.width, std_im.height, dh, dh16)
+        seen_shas[sha] = entry
+        return entry
 
     # 1. SIBI Curated (native Indonesian)
     sibi_pairs_path = ROOT_DIR / "data" / "processed" / "sibi_curated" / "visual_qa_pairs.jsonl"
@@ -212,7 +251,7 @@ def main() -> None:
             reg = register_image(im, "sibi", min_orig_side=240)
         if not reg:
             continue
-        std_path, sha, w, h, dh = reg
+        std_path, sha, w, h, dh, dh16 = reg
         records.append({
             "source_dataset": f"sibi_{row.get('source','')}",
             "source_split": "train",
@@ -222,6 +261,7 @@ def main() -> None:
             "image_path": std_path,
             "image_sha256": sha,
             "dhash_hex": f"{dh:016x}",
+            "dhash16_hex": f"{dh16:064x}",
             "width": w,
             "height": h,
             "original_question": q_txt,
@@ -231,10 +271,13 @@ def main() -> None:
             "pairing_tier": row.get("pairing_tier"),
         })
 
-    # 2. ScienceQA-IMG (grade >= 6 biology/physics/chemistry)
+    # 2. ScienceQA-IMG (grade >= 6 biology/physics/chemistry, train + validation + test)
     sq_topic_map = {"biology": "Biologi", "physics": "Fisika", "chemistry": "Kimia"}
-    for sp, fn in [("train", "train_00.parquet"), ("val", "validation_00.parquet")]:
-        df = pq.read_table(ROOT_DIR / "data" / "hf_raw" / "scienceqa" / "default" / fn).to_pandas()
+    for sp, fn in [("train", "train_00.parquet"), ("val", "validation_00.parquet"), ("test", "test_00.parquet")]:
+        pf = ROOT_DIR / "data" / "hf_raw" / "scienceqa" / "default" / fn
+        if not pf.exists():
+            continue
+        df = pq.read_table(pf).to_pandas()
         sub = df[(df["subject"] == "natural science") & (df["grade"].isin([f"grade{i}" for i in range(6, 13)])) & (df["topic"].isin(sq_topic_map))]
         for ridx, row in sub.iterrows():
             im = image_from_parquet_cell(row["image"])
@@ -243,26 +286,32 @@ def main() -> None:
             reg = register_image(im, "sqa", min_orig_side=120)
             if not reg:
                 continue
-            std_path, sha, w, h, dh = reg
+            std_path, sha, w, h, dh, dh16 = reg
             choices = list(row["choices"]) if row["choices"] is not None else []
             ans_idx = int(row["answer"])
             ans_txt = str(choices[ans_idx]) if 0 <= ans_idx < len(choices) else str(row["answer"])
+            q_txt = str(row["question"]).strip()
+            hint_txt = " ".join(str(row["hint"] or "").split())
+            if row["category"] == "Genes to traits" and len(hint_txt) > 25:
+                q_txt = f"{hint_txt[:520]} {q_txt}"
             records.append({
                 "source_dataset": "scienceqa",
-                "source_split": sp,
+                "source_split": "val" if sp == "val" else "train",
                 "source_id": f"sqa_{sp}_{ridx}",
                 "language": "en",
                 "subject": sq_topic_map[row["topic"]],
                 "image_path": std_path,
                 "image_sha256": sha,
                 "dhash_hex": f"{dh:016x}",
+                "dhash16_hex": f"{dh16:064x}",
                 "width": w,
                 "height": h,
-                "original_question": str(row["question"]).strip(),
+                "original_question": q_txt,
                 "original_answer": ans_txt.strip(),
                 "original_explanation": (str(row["solution"] or "") + " " + str(row["lecture"] or "")).strip()[:600],
                 "sibi_bloom_kko": None,
                 "pairing_tier": "benchmark_verified",
+                "source_category": str(row.get("category") or ""),
             })
 
     # 3. MMMU (Biology, Chemistry, Physics, Math; single-image; valid answer)
@@ -279,7 +328,7 @@ def main() -> None:
                 reg = register_image(im, "mmmu", min_orig_side=75, max_aspect=8.5)
                 if not reg:
                     continue
-                std_path, sha, w, h, dh = reg
+                std_path, sha, w, h, dh, dh16 = reg
                 q_clean = re.sub(r"<image\s*\d*>", "", str(row["question"])).strip()
                 ans_raw = str(row["answer"]).strip()
                 if str(row["question_type"]) == "multiple-choice" and len(ans_raw) == 1 and "A" <= ans_raw <= "H":
@@ -300,6 +349,7 @@ def main() -> None:
                     "image_path": std_path,
                     "image_sha256": sha,
                     "dhash_hex": f"{dh:016x}",
+                    "dhash16_hex": f"{dh16:064x}",
                     "width": w,
                     "height": h,
                     "original_question": q_clean,
@@ -319,7 +369,8 @@ def main() -> None:
             reg = register_image(im, "g3k", min_orig_side=120)
             if not reg:
                 continue
-            std_path, sha, w, h, dh = reg
+            std_path, sha, w, h, dh, dh16 = reg
+            g3k_dhashes.append(dh)
             prob = re.sub(r"<image>", "", str(row["problem"])).strip()
             records.append({
                 "source_dataset": "geometry3k",
@@ -330,6 +381,7 @@ def main() -> None:
                 "image_path": std_path,
                 "image_sha256": sha,
                 "dhash_hex": f"{dh:016x}",
+                "dhash16_hex": f"{dh16:064x}",
                 "width": w,
                 "height": h,
                 "original_question": prob,
@@ -358,7 +410,7 @@ def main() -> None:
             reg = register_image(im, "ai2d", min_orig_side=140)
             if not reg:
                 continue
-            std_path, sha, w, h, dh = reg
+            std_path, sha, w, h, dh, dh16 = reg
             ans_idx = int(row["answer"])
             ans_txt = opts[ans_idx] if 0 <= ans_idx < len(opts) else str(row["answer"])
             records.append({
@@ -370,6 +422,7 @@ def main() -> None:
                 "image_path": std_path,
                 "image_sha256": sha,
                 "dhash_hex": f"{dh:016x}",
+                "dhash16_hex": f"{dh16:064x}",
                 "width": w,
                 "height": h,
                 "original_question": q_txt,
@@ -378,6 +431,235 @@ def main() -> None:
                 "sibi_bloom_kko": None,
                 "pairing_tier": "benchmark_verified",
             })
+
+    # 6. OlympiadBench (Physics/Maths single-image OE + Theorem Proof C5)
+    ob_cfgs = [
+        ("OE_MM_physics_en_COMP", "Fisika", None),
+        ("OE_MM_maths_en_COMP", "Matematika", None),
+        ("TP_MM_maths_en_COMP", "Matematika", "C5"),
+        ("TP_MM_physics_en_COMP", "Fisika", "C5"),
+    ]
+    for cfg, subj, bloom_hint in ob_cfgs:
+        pf_ob = ROOT_DIR / "data" / "hf_raw" / "olympiadbench" / cfg / "train_00.parquet"
+        if not pf_ob.exists():
+            continue
+        df = pq.read_table(pf_ob).to_pandas()
+        sub = df[df["image_1"].notna() & df["image_2"].isna()]
+        for _, row in sub.iterrows():
+            q_raw = re.sub(r"<image\s*\d*>", "", str(row["question"])).strip()
+            # Skip dependent subparts (b)..(z) that lack preceding derivations; keep standalone and (a)
+            if re.match(r"^\s*\([b-z0-9]{1,3}\)", q_raw, re.IGNORECASE):
+                skipped["olympiad:dependent_subpart"] += 1
+                continue
+            ctx_raw = str(row["context"] or "")
+            ctx_lines = [ln.strip() for ln in ctx_raw.splitlines() if ln.strip() and not ln.strip().startswith("- ") and "mass" not in ln.lower() and "<image" not in ln.lower()]
+            ctx_clean = " ".join(ctx_lines).strip()
+            if ctx_clean and len(ctx_clean) > 20:
+                q_raw = f"{ctx_clean[:420]} {q_raw}"
+            sol_seq = row["solution"]
+            sol_txt = " ".join(" ".join(str(x) for x in sol_seq).split()) if sol_seq is not None and hasattr(sol_seq, "__iter__") and not isinstance(sol_seq, str) else " ".join(str(sol_seq or "").split())
+            if bloom_hint == "C5":
+                if len(sol_txt) < 40:
+                    skipped["olympiad:empty_proof"] += 1
+                    continue
+                head_s = sol_txt[:650]
+                tail_s = sol_txt[-650:] if len(sol_txt) > 700 else ""
+                ans_txt = f"Proof steps & conclusion: {head_s} ... {tail_s}".strip()
+            else:
+                fa = row["final_answer"]
+                if fa is None or (hasattr(fa, "__len__") and len(fa) == 0):
+                    skipped["olympiad:no_final_answer"] += 1
+                    continue
+                fa_str = ", ".join(str(x).strip() for x in fa) if hasattr(fa, "__iter__") and not isinstance(fa, str) else str(fa).strip()
+                unit_str = "" if pd.isna(row["unit"]) else str(row["unit"]).strip()
+                ans_txt = f"{fa_str} {unit_str}".strip()
+                if not fa_str:
+                    continue
+            im = image_from_parquet_cell(row["image_1"])
+            if im is None:
+                continue
+            reg = register_image(im, "ob", min_orig_side=90, max_aspect=4.5)
+            if not reg:
+                continue
+            std_path, sha, w, h, dh, dh16 = reg
+            records.append({
+                "source_dataset": "olympiadbench",
+                "source_split": "train",
+                "source_id": f"ob_{cfg}_{row['id']}",
+                "language": "en",
+                "subject": subj,
+                "image_path": std_path,
+                "image_sha256": sha,
+                "dhash_hex": f"{dh:016x}",
+                "dhash16_hex": f"{dh16:064x}",
+                "width": w,
+                "height": h,
+                "original_question": q_raw,
+                "original_answer": ans_txt,
+                "original_explanation": sol_txt[:1200],
+                "sibi_bloom_kko": bloom_hint,
+                "pairing_tier": "benchmark_verified",
+            })
+
+    # 7. ChartX (STEM/empirical topics -> C2 graph comprehension across all 4 subjects)
+    cx_pq = ROOT_DIR / "data" / "hf_raw" / "chartx" / "default" / "validation_00.parquet"
+    cx_zip = ROOT_DIR / "data" / "hf_raw" / "chartx" / "ChartX_png.zip"
+    if cx_pq.exists() and cx_zip.exists():
+        stem_topics = {
+            "Science and Engineering",
+            "Environment and Sustainability",
+            "Energy and Utilities",
+            "Healthcare and Health",
+            "Agriculture and Food Production",
+        }
+        df_cx = pq.read_table(cx_pq).to_pandas()
+        sub_cx = df_cx[df_cx["topic"].isin(stem_topics)]
+        with zipfile.ZipFile(cx_zip) as zf:
+            znames = set(zf.namelist())
+            for ridx, row in sub_cx.iterrows():
+                zkey = "ChartX_png/" + str(row["img"]).lstrip("./")
+                if zkey not in znames:
+                    skipped["chartx:missing_zip_img"] += 1
+                    continue
+                s_dict = row["summarization"] if isinstance(row["summarization"], dict) else {}
+                d_dict = row["description"] if isinstance(row["description"], dict) else {}
+                raw_sum = (s_dict.get("ouput_put") or s_dict.get("output") or "").strip()
+                raw_desc = (d_dict.get("output") or d_dict.get("ouput_put") or "").strip()
+                ans_source = raw_sum if len(raw_sum) >= 45 else raw_desc
+                if len(ans_source) < 45:
+                    skipped["chartx:empty_summary"] += 1
+                    continue
+                title = " ".join(str(row["title"] or "").split())
+                subj = classify_chartx_subject(title, ans_source)
+                ctype = str(row["chart_type"]).replace("_", " ")
+                with Image.open(io.BytesIO(zf.read(zkey))) as im:
+                    reg = register_image(im, "cx", min_orig_side=120, max_aspect=3.2)
+                if not reg:
+                    continue
+                std_path, sha, w, h, dh, dh16 = reg
+                sents = re.split(r"(?<=[.!?])\s+", " ".join(ans_source.split()))
+                concise_ans = " ".join(sents[:2])[:320]
+                records.append({
+                    "source_dataset": "chartx",
+                    "source_split": "train",
+                    "source_id": f"cx_{ridx}",
+                    "language": "en",
+                    "subject": subj,
+                    "image_path": std_path,
+                    "image_sha256": sha,
+                    "dhash_hex": f"{dh:016x}",
+                    "dhash16_hex": f"{dh16:064x}",
+                    "width": w,
+                    "height": h,
+                    "original_question": f"Explain the main trend, comparison, or data pattern illustrated in this {ctype} titled '{title}'.",
+                    "original_answer": concise_ans,
+                    "original_explanation": f"Topic: {row['topic']} | Type: {ctype}",
+                    "sibi_bloom_kko": "C2",
+                    "pairing_tier": "benchmark_verified",
+                })
+
+    # 8. GeoQA (Chinese Euclidean geometry deduplicated strictly against Geometry3K)
+    gq_pq = ROOT_DIR / "data" / "hf_raw" / "geoqa" / "default" / "train_00.parquet"
+    if gq_pq.exists():
+        df_gq = pq.read_table(gq_pq).to_pandas()
+        for ridx, row in df_gq.iterrows():
+            im = image_from_parquet_cell(row["image"])
+            if im is None:
+                continue
+            reg = register_image(im, "gq", min_orig_side=90, exclude_dhashes=g3k_dhashes, exclude_max_hamming=4)
+            if not reg:
+                continue
+            std_path, sha, w, h, dh, dh16 = reg
+            choices = list(row["choices"]) if row["choices"] is not None else []
+            lbl = int(row["label"]) if row["label"] is not None else -1
+            ans_txt = str(choices[lbl]).strip() if 0 <= lbl < len(choices) else ""
+            if not ans_txt:
+                skipped["geoqa:missing_choice"] += 1
+                continue
+            fp = ", ".join(str(x) for x in (row["formal_point"] if row["formal_point"] is not None else []))
+            records.append({
+                "source_dataset": "geoqa",
+                "source_split": "train",
+                "source_id": f"geoqa_{row['id']}_{ridx}",
+                "language": "zh",
+                "subject": "Matematika",
+                "image_path": std_path,
+                "image_sha256": sha,
+                "dhash_hex": f"{dh:016x}",
+                "dhash16_hex": f"{dh16:064x}",
+                "width": w,
+                "height": h,
+                "original_question": " ".join(str(row["subject"]).split()),
+                "original_answer": ans_txt,
+                "original_explanation": f"知识点: {fp} | {str(row['comment'] or '')} {str(row['answer'] or '')}"[:420],
+                "sibi_bloom_kko": None,
+                "pairing_tier": "benchmark_verified",
+            })
+
+    # 9. MicroVQA (Single-image microscopy biology -> C2/C4 comprehension & C5 hypothesis critique)
+    mv_files = sorted((ROOT_DIR / "data" / "hf_raw" / "microvqa" / "default").glob("*.parquet"))
+    for s_idx, pf_mv in enumerate(mv_files):
+        df_mv = pq.read_table(pf_mv).to_pandas()
+        single_mv = df_mv[df_mv["images_list"].apply(lambda x: x is not None and len(x) == 1)]
+        for ridx, row in single_mv.iterrows():
+            im = image_from_parquet_cell(row["images_list"])
+            if im is None:
+                continue
+            reg = register_image(im, "mv", min_orig_side=120, max_aspect=3.0)
+            if not reg:
+                continue
+            std_path, sha, w, h, dh, dh16 = reg
+            q_vis = " ".join(str(row["question"] or "").split())
+            q0 = " ".join(str(row["question_0"] or "").split())
+            a0 = " ".join(str(row["answer_0"] or "").split())
+            c_ans = " ".join(str(row["correct_answer"] or "").split())
+            inc0 = " ".join(str(row["incorrect_answer_0"] or "").split())
+            task_s = str(row["task_str"] or "")
+            # Split answer_0 cleanly on sentence boundaries (never cut mid-word/parenthetical)
+            a0_sents = [s.strip() for s in re.split(r"(?<=[.!?])\s+", a0) if s.strip()]
+            a0_clean = " ".join(a0_sents[:2]) if a0_sents else a0
+            if len(a0_clean) > 360:
+                a0_clean = a0_sents[0] if a0_sents and len(a0_sents[0]) <= 360 else c_ans
+            q_ctx = q_vis if len(q_vis) >= len(q0) else q0
+            if len(q_ctx) >= 25 and len(c_ans) >= 12 and task_s in ("perception", "hypothesis_gen"):
+                records.append({
+                    "source_dataset": "microvqa",
+                    "source_split": "train",
+                    "source_id": f"mv_qa_{s_idx}_{ridx}",
+                    "language": "en",
+                    "subject": "Biologi",
+                    "image_path": std_path,
+                    "image_sha256": sha,
+                    "dhash_hex": f"{dh:016x}",
+                    "dhash16_hex": f"{dh16:064x}",
+                    "width": w,
+                    "height": h,
+                    "original_question": q_vis if len(q_vis) >= 35 else q0,
+                    "original_answer": a0_clean if task_s == "perception" and len(a0_clean) >= 20 else c_ans,
+                    "original_explanation": str(row["image_caption"] or "")[:300],
+                    "sibi_bloom_kko": "C2" if task_s == "perception" else "C4",
+                    "pairing_tier": "benchmark_verified",
+                })
+            if len(q_ctx) >= 25 and len(a0_clean) >= 25 and len(inc0) >= 25:
+                setup_txt = re.split(r"(?<=[.!?])\s+", q_vis)[0] if len(q_vis) >= 35 else q0
+                records.append({
+                    "source_dataset": "microvqa",
+                    "source_split": "train",
+                    "source_id": f"mv_eval_{s_idx}_{ridx}",
+                    "language": "en",
+                    "subject": "Biologi",
+                    "image_path": std_path,
+                    "image_sha256": sha,
+                    "dhash_hex": f"{dh:016x}",
+                    "dhash16_hex": f"{dh16:064x}",
+                    "width": w,
+                    "height": h,
+                    "original_question": f"Context: {setup_txt} Question focus: {q0} Evaluate the validity of this claim: '{inc0}'. Justify whether it is correct.",
+                    "original_answer": f"Not valid. {a0_clean}",
+                    "original_explanation": str(row["image_caption"] or "")[:300],
+                    "sibi_bloom_kko": "C5",
+                    "pairing_tier": "benchmark_verified",
+                })
 
     # Final leakage assertion across the ENTIRE output pool
     for rec in records:

@@ -29,11 +29,46 @@ DEFAULT_TARGETS: dict[str, dict[str, Any]] = {
     "scienceqa": {
         "repo": "lmms-lab/ScienceQA-IMG",
         "configs": ["default"],
-        "splits": ["train", "validation"],
+        "splits": ["train", "validation", "test"],
         "max_shards": None,
     },
     "ai2d": {
         "repo": "lmms-lab-encoder/ai2d",
+        "configs": ["default"],
+        "splits": ["test"],
+        "max_shards": None,
+    },
+    "olympiadbench": {
+        "repo": "Hothan/OlympiadBench",
+        "configs": [
+            "OE_MM_physics_en_COMP",
+            "OE_MM_maths_en_COMP",
+            "TP_MM_maths_en_COMP",
+            "TP_MM_physics_en_COMP",
+        ],
+        "splits": ["train"],
+        "max_shards": None,
+    },
+    "geoqa": {
+        "repo": "hz2475/geoQA",
+        "configs": ["default"],
+        "splits": ["train"],
+        "max_shards": None,
+    },
+    "chartx": {
+        "repo": "InternScience/ChartX",
+        "configs": ["default"],
+        "splits": ["validation"],
+        "max_shards": None,
+        "extra_files": [
+            {
+                "url": "https://huggingface.co/datasets/InternScience/ChartX/resolve/main/ChartX_png.zip",
+                "filename": "ChartX_png.zip",
+            }
+        ],
+    },
+    "microvqa": {
+        "repo": "jmhb/microvqa",
         "configs": ["default"],
         "splits": ["test"],
         "max_shards": None,
@@ -85,6 +120,8 @@ def resolve_jobs(out_dir: Path, selected: list[str] | None = None) -> list[tuple
                 for idx, url in enumerate(urls):
                     dest = out_dir / name / cfg / f"{sp}_{idx:02d}.parquet"
                     jobs.append((url, dest))
+        for ef in spec.get("extra_files", []):
+            jobs.append((ef["url"], out_dir / name / ef["filename"]))
     return jobs
 
 
