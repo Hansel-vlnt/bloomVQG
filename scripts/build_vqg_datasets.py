@@ -47,14 +47,18 @@ def skeleton(q: str) -> str:
     return re.sub(r"\d+", "<N>", s)[:80]
 
 
+EXCLUDED_PRE2022_SOURCES = {"ai2d", "geometry3k", "geoqa"}
+
+
 def select_balanced_candidates(
     pool_path: Path,
     keep_cache: dict[str, dict[str, Any]] | None = None,
     seed: int = 42,
 ) -> list[dict[str, Any]]:
-    """Preserve already-translated valid items (with refreshed image metadata) and add stratified Paket 2 gap fillers."""
+    """Preserve already-translated valid items from 2022-2025 sources and add targeted gap fillers."""
     rng = random.Random(seed)
     pool = [json.loads(ln) for ln in open(pool_path, encoding="utf-8")]
+    pool = [r for r in pool if r.get("source_dataset") not in EXCLUDED_PRE2022_SOURCES]
     pool_by_id = {r["source_id"]: r for r in pool}
 
     selected_map: dict[str, dict[str, Any]] = {}
@@ -127,12 +131,6 @@ def select_balanced_candidates(
         selected_map[r["source_id"]] = dict(r)
         used_shas.add(r["image_sha256"])
     for r in take_unique([x for x in mv_eval if x["image_sha256"] not in used_shas], 55):
-        selected_map[r["source_id"]] = dict(r)
-        used_shas.add(r["image_sha256"])
-
-    # 2e. Matematika secondary-school geometry variety: GeoQA (strictly non-Geometry3K).
-    gq_rows = [r for r in unpicked if r["source_dataset"] == "geoqa"]
-    for r in take_unique(gq_rows, 100):
         selected_map[r["source_id"]] = dict(r)
         used_shas.add(r["image_sha256"])
 
@@ -295,7 +293,7 @@ def passes_post_quality_filter(row: dict[str, Any]) -> tuple[bool, str]:
 
     if POST_TAXONOMY_RE.search(en_low):
         return False, "taxonomy_flashcard"
-    if ORPHAN_MCQ_RE.match(a_raw) and "titik" not in a_low and not DIAGRAM_PTR_RE.search(en_low):
+    if ORPHAN_MCQ_RE.match(a_raw) and a_raw and "titik" not in a_low and not DIAGRAM_PTR_RE.search(en_low):
         return False, "orphan_mcq_answer"
     if len(a_low) >= 22 and a_low in q_low:
         return False, "answer_leaked_in_question"
@@ -319,6 +317,7 @@ def main() -> None:
     parser.add_argument("--ollama-url", default="http://127.0.0.1:11434/api/chat")
     parser.add_argument("--workers", type=int, default=2)
     parser.add_argument("--dry-run-select", action="store_true", help="Inspect candidate selection counts without calling Ollama.")
+    parser.add_argument("--reuse-global-cache-only", action="store_true", help="Reuse cached global items only without translating new global rows.")
     args = parser.parse_args()
 
     args.out_dir.mkdir(parents=True, exist_ok=True)
@@ -330,6 +329,8 @@ def main() -> None:
             done_by_id[row["id"]] = row.get("record")
 
     candidates = select_balanced_candidates(args.pool, keep_cache=done_by_id)
+    if args.reuse_global_cache_only:
+        candidates = [r for r in candidates if done_by_id.get(r["source_id"]) is not None]
     cand_by_id = {r["source_id"]: r for r in candidates}
     print(f"Selected {len(candidates)} balanced candidates ({dict(Counter((r['subject'], r['source_dataset']) for r in candidates))})", flush=True)
 
@@ -382,6 +383,41 @@ def main() -> None:
             rec[fld] = cand[fld]
         rec["split"] = cand["target_split"]
         raw_valid.append(rec)
+    # Include verified local Indonesian sources (sibi_kurmer & osn_2025) with deterministic ~15% stratified val split.
+    local_rng = random.Random(42)
+    local_items: list[dict[str, Any]] = []
+    for local_fname in ("sibi_kurmer_cache.jsonl", "osn_2025_cache.jsonl"):
+        local_path = args.out_dir / local_fname
+        if not local_path.exists():
+            continue
+        by_id_local: dict[str, dict[str, Any]] = {}
+        for ln in open(local_path, encoding="utf-8"):
+            row_l = json.loads(ln)
+            item = row_l.get("record")
+            if item:
+                by_id_local[row_l["id"]] = dict(item)
+            elif row_l.get("id") in by_id_local:
+                by_id_local.pop(row_l["id"], None)
+        local_items.extend(by_id_local.values())
+
+    if local_items:
+        l_sha_group: dict[tuple[str, str], list[str]] = defaultdict(list)
+        l_seen_shas: set[str] = set()
+        for r in local_items:
+            sha = r["image_sha256"]
+            if sha not in l_seen_shas:
+                l_seen_shas.add(sha)
+                l_sha_group[(r["subject"], r["source_dataset"])].append(sha)
+        l_val_shas: set[str] = set()
+        for _, shas in sorted(l_sha_group.items()):
+            shas_s = sorted(shas)
+            local_rng.shuffle(shas_s)
+            if len(shas_s) >= 4:
+                k_val = max(1, int(round(len(shas_s) * 0.15)))
+                l_val_shas.update(shas_s[:k_val])
+        for r in local_items:
+            r["split"] = "val" if r["image_sha256"] in l_val_shas else "train"
+            raw_valid.append(r)
     scrub_dropped = Counter()
     valid_rows: list[dict[str, Any]] = []
     for v in raw_valid:

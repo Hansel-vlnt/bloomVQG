@@ -1,68 +1,111 @@
-"""Modul Ekstraksi Teks dan Notasi Diagram (OCR Extractor).
-Menggunakan EasyOCR dengan deteksi kompatibilitas arsitektur perangkat untuk membaca label diagram.
+"""Modul Ekstraksi Teks dan Notasi Diagram (Jalur A).
+Menggunakan RapidOCR ONNX CPU (kamus Latin) dengan pembesaran 2x bicubic, tepi putih,
+serta perapian angka-satuan konservatif sesuai Proposal Bab III dan Lampiran 3.
 """
 
+from __future__ import annotations
+
 import os
-from typing import Dict, List, Any, Optional
-import torch
+import re
+from typing import Any, Dict, List
+
+import cv2
+import numpy as np
+
+UNIT_SEPARATION_RE = re.compile(
+    r"(?<=\d)(?=(?:cm|mm|km|dm|mg|kg|mL|L|Hz|kHz|MHz|kJ|J|kW|W|mV|kV|V|mA|A|ohm|mol|atm|Pa|kPa|N|m|s|g|K)\b)"
+)
+
+
+def clean_ocr_text(text: str) -> str:
+    """Rapikan spasi dan pisahkan angka dengan satuan umum tanpa mengubah nilai numerik."""
+    normalized = " ".join(str(text).split())
+    return UNIT_SEPARATION_RE.sub(" ", normalized).strip()
 
 
 class DiagramOCRExtractor:
-    """Ekstraktor teks pada diagram materi ajar edukatif."""
+    """Ekstraktor teks diagram berbasis RapidOCR ONNX pada CPU."""
 
-    def __init__(self, languages: Optional[List[str]] = None):
-        self.languages = languages or ["id", "en"]
+    def __init__(
+        self,
+        upscale_factor: float = 2.0,
+        border_px: int = 20,
+        conf_threshold: float = 0.45,
+    ):
+        self.upscale_factor = upscale_factor
+        self.border_px = border_px
+        self.conf_threshold = conf_threshold
         self.reader = None
         self._init_reader()
 
-    def _init_reader(self):
-        """Inisialisasi engine OCR dengan fallback aman CPU/GPU."""
+    def _init_reader(self) -> None:
         try:
-            import easyocr
-            # Periksa apakah arsitektur GPU didukung oleh build PyTorch saat ini (SM <= 9)
-            use_gpu = False
-            if torch.cuda.is_available():
-                try:
-                    major_cc = torch.cuda.get_device_capability()[0]
-                    if major_cc <= 9:
-                        use_gpu = True
-                except Exception:
-                    use_gpu = False
+            from rapidocr_onnxruntime import RapidOCR
 
-            # Inisialisasi reader (CPU fallback menjamin 100% stabilitas jika GPU arsitektur lebih baru)
-            self.reader = easyocr.Reader(self.languages, gpu=use_gpu, verbose=False)
-        except Exception as e:
-            print(f"[OCRExtractor] Peringatan: Inisialisasi EasyOCR gagal ({e}). Menggunakan mode fallback.")
+            self.reader = RapidOCR()
+        except Exception as exc:
+            print(f"[OCRExtractor] Peringatan: Inisialisasi RapidOCR gagal ({exc}).")
             self.reader = None
 
     def extract_texts(self, image_path: str) -> List[Dict[str, Any]]:
-        """Mengekstrak teks beserta koordinat kotak pembatas pada diagram."""
+        """Mengekstrak teks beserta kotak lokasi ternormalisasi ke piksel citra asli."""
         if not os.path.exists(image_path):
             raise FileNotFoundError(f"File citra tidak ditemukan: {image_path}")
+        if self.reader is None:
+            return []
 
-        extracted_results = []
+        img_bgr = cv2.imread(image_path)
+        if img_bgr is None:
+            raise ValueError(f"Gagal membaca citra dengan OpenCV: {image_path}")
 
-        if self.reader is not None:
-            try:
-                # Format EasyOCR: [([[x1,y1], [x2,y1], [x2,y2], [x1,y2]], 'teks', confidence), ...]
-                raw_ocr = self.reader.readtext(image_path)
-                for bbox_poly, text_val, conf in raw_ocr:
-                    text_clean = str(text_val).strip()
-                    if not text_clean:
-                        continue
+        orig_h, orig_w = img_bgr.shape[:2]
+        img_rgb = cv2.cvtColor(img_bgr, cv2.COLOR_BGR2RGB)
+        if self.upscale_factor > 1.0:
+            img_proc = cv2.resize(
+                img_rgb,
+                None,
+                fx=self.upscale_factor,
+                fy=self.upscale_factor,
+                interpolation=cv2.INTER_CUBIC,
+            )
+        else:
+            img_proc = img_rgb
 
-                    # Konversi poligon 4 titik ke [x_min, y_min, x_max, y_max]
-                    xs = [p[0] for p in bbox_poly]
-                    ys = [p[1] for p in bbox_poly]
-                    x_min, x_max = min(xs), max(xs)
-                    y_min, y_max = min(ys), max(ys)
+        pad = self.border_px
+        if pad > 0:
+            img_proc = cv2.copyMakeBorder(
+                img_proc, pad, pad, pad, pad, cv2.BORDER_CONSTANT, value=(255, 255, 255)
+            )
 
-                    extracted_results.append({
-                        "bbox": [int(x_min), int(y_min), int(x_max), int(y_max)],
-                        "text": text_clean,
-                        "confidence": round(float(conf), 2)
-                    })
-            except Exception as e:
-                print(f"[OCRExtractor] Error eksekusi OCR: {e}")
+        try:
+            raw_ocr, _ = self.reader(img_proc)
+        except Exception as exc:
+            print(f"[OCRExtractor] Error eksekusi RapidOCR: {exc}")
+            return []
 
-        return extracted_results
+        if not raw_ocr:
+            return []
+
+        results: List[Dict[str, Any]] = []
+        scale = max(1e-6, self.upscale_factor)
+        for item in raw_ocr:
+            bbox_poly, text_val, conf = item
+            text_clean = clean_ocr_text(text_val)
+            if not text_clean:
+                continue
+            xs = [(float(p[0]) - pad) / scale for p in bbox_poly]
+            ys = [(float(p[1]) - pad) / scale for p in bbox_poly]
+            x1 = max(0, min(orig_w, int(round(min(xs)))))
+            y1 = max(0, min(orig_h, int(round(min(ys)))))
+            x2 = max(x1 + 1, min(orig_w, int(round(max(xs)))))
+            y2 = max(y1 + 1, min(orig_h, int(round(max(ys)))))
+            conf_f = round(float(conf), 3)
+            results.append(
+                {
+                    "bbox": [x1, y1, x2, y2],
+                    "text": text_clean,
+                    "confidence": conf_f,
+                    "uncertain": conf_f < self.conf_threshold,
+                }
+            )
+        return results

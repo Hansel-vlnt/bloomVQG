@@ -1,4 +1,6 @@
-"""Engine inferensi VLM lokal untuk Visual Question Generation (VQG)."""
+"""Engine inferensi VLM berbasis Transformers (LEGACY / cadangan non-Ollama).
+Untuk eksperimen utama Proposal Bab III (GGUF Q4_K_M lokal), gunakan `OllamaVLMEngine` di `ollama_vlm.py`.
+"""
 
 import os
 import time

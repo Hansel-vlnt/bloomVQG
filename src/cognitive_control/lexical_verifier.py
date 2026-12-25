@@ -1,10 +1,24 @@
 """Modul Verifikasi Leksikal Deterministik Taksonomi Bloom (Layer 1 Verifier).
-Memeriksa kehadiran Kata Kerja Operasional (KKO) pada klausul utama dan mendeteksi anomali Pseudo-HOTS.
+Menerapkan pencocokan frasa terpanjang lebih dahulu (longest-match first) pada posisi KKO
+pertama, deteksi Pseudo-HOTS, penolakan kalimat tanya bebas, dan deteksi cognitive drift
+sesuai Proposal Bab II 2.6, Bab III 3.3.5, dan Lampiran 4.
 """
 
 import re
-from typing import Dict, Any, Optional, Tuple
-from .kko_registry import KKO_REGISTRY, get_bloom_spec
+from typing import Dict, Any, List, Optional, Tuple
+from .kko_registry import KKO_REGISTRY
+
+INTERROGATIVE_START_RE = re.compile(r"^(?:mengapa|bagaimana|apa|apakah|siapa|kapan|berapakah)\b", re.IGNORECASE)
+
+
+def _all_kko_entries() -> List[Tuple[str, str]]:
+    """Kembalikan seluruh pasangan (kko, level) terurut dari frasa terpanjang ke terpendek."""
+    pairs = [(kko.lower(), lvl) for lvl, spec in KKO_REGISTRY.items() for kko in spec["allowed_verbs"]]
+    pairs.sort(key=lambda item: len(item[0]), reverse=True)
+    return pairs
+
+
+ALL_KKO_ENTRIES: List[Tuple[str, str]] = _all_kko_entries()
 
 
 class LexicalVerifier:
@@ -18,37 +32,49 @@ class LexicalVerifier:
 
         text = raw_output.strip()
 
-        # Pola 1: Format 'Pertanyaan: ...' (mendukung markdown bold **, heading ##, dll)
         q_match = re.search(
             r"(?:\*\*|\#\#)?\s*Pertanyaan\s*(?:\*\*)?:\s*(.*?)(?=\n\s*(?:\*\*|\#\#)?\s*(?:Kunci Jawaban|Jawaban|Penjelasan|Kunci|\[Konsep|\[Bukti|\*\*Bukti)|$)",
             text,
-            re.IGNORECASE | re.DOTALL
+            re.IGNORECASE | re.DOTALL,
         )
         if q_match:
-            extracted = q_match.group(1).strip()
-            # Bersihkan asterisks pembungkus atau newline berulang
-            extracted = re.sub(r"^\*+|\*+$", "", extracted).strip()
-            # Ambil baris pertama dari blok pertanyaan
+            extracted = re.sub(r"^\*+|\*+$", "", q_match.group(1).strip()).strip()
             first_q_line = extracted.splitlines()[0].strip() if extracted.splitlines() else extracted
             if first_q_line:
                 return first_q_line
 
-        # Pola 2: Format JSON teks bila ada kunci "question_stem" atau "question"
         json_q = re.search(r'"(?:question_stem|question)":\s*"([^"]+)"', text)
         if json_q:
             return json_q.group(1).strip()
 
-        # Pola 3: Ambil baris pertama yang memuat tanda tanya '?' atau baris non-kosong pertama
         lines = [line.strip() for line in text.splitlines() if line.strip()]
         for line in lines:
             clean_line = re.sub(r"^[\*\-\#\d\.\s]+", "", line).strip()
-            if "?" in clean_line or any(clean_line.lower().startswith(v) for v in ["sebutkan", "jelaskan", "hitunglah", "analisislah", "evaluasilah"]):
+            if "?" in clean_line or any(
+                clean_line.lower().startswith(v)
+                for v in ("sebutkan", "jelaskan", "hitunglah", "analisislah", "evaluasilah", "tentukan", "bandingkan", "buktikan")
+            ):
                 return clean_line
 
         if lines:
             return re.sub(r"^[\*\-\#\d\.\s]+", "", lines[0]).strip()
-
         return text
+
+    @staticmethod
+    def _find_primary_kko(stem_lower: str) -> Optional[Tuple[int, str, str]]:
+        """Cari KKO pada posisi paling awal; bila posisi sama, pilih frasa terpanjang (longest-match first)."""
+        matches: List[Tuple[int, int, str, str]] = []
+        for kko, lvl in ALL_KKO_ENTRIES:
+            pattern = r"(?:\b|^)" + re.escape(kko) + r"(?:\b|$)"
+            m = re.search(pattern, stem_lower)
+            if m:
+                # Prioritas: posisi paling awal, lalu frasa terpanjang (-len(kko))
+                matches.append((m.start(), -len(kko), kko, lvl))
+        if not matches:
+            return None
+        matches.sort()
+        start, _, kko, lvl = matches[0]
+        return start, kko, lvl
 
     @classmethod
     def verify(cls, raw_output: str, target_level: str) -> Dict[str, Any]:
@@ -62,9 +88,9 @@ class LexicalVerifier:
         banned_pseudo = spec.get("banned_pseudo", [])
 
         question_stem = cls.extract_question_text(raw_output)
-        stem_lower = question_stem.lower()
+        stem_lower = question_stem.lower().strip()
 
-        # 1. Cek Anomali Pseudo-HOTS (misal: "Analisislah apa nama organ X")
+        # 1. Cek Anomali Pseudo-HOTS
         for pseudo in banned_pseudo:
             if pseudo in stem_lower:
                 reason = (
@@ -78,73 +104,66 @@ class LexicalVerifier:
                     "detected_level": "C1 (Pseudo)",
                     "error_reason": reason,
                     "feedback_prompt": (
-                        f"[REVISI KOGNITIF - GAGAL]: {reason}\n"
-                        f"Instruksi Wajib: Jangan menanyakan 'apa nama' atau fakta mentah. "
-                        f"Fokuskan pertanyaan murni pada {spec['deskripsi_kognitif']}. "
-                        f"Gunakan KKO baku pembuka seperti: {', '.join(allowed_kkos[:3])}."
-                    )
+                        f"[REVISI KOGNITIF]: {reason} "
+                        f"Fokuskan pertanyaan pada {spec['deskripsi_kognitif']}. "
+                        f"Wajib membuka kalimat pertanyaan dengan KKO baku target: {', '.join(allowed_kkos[:3])}."
+                    ),
                 }
 
-        # 2. Cek Keberadaan KKO Target pada Klausul Pertanyaan
-        matched_kko = None
-        for kko in allowed_kkos:
-            pattern = r"(?:\b|^)" + re.escape(kko) + r"(?:\b|$)"
-            if re.search(pattern, stem_lower):
-                matched_kko = kko
-                break
-
-        # 3. Deteksi apakah pertanyaan justru menggunakan KKO level lain (Cognitive Drift)
-        detected_other_level = None
-        detected_other_kko = None
-        for other_lvl, other_spec in KKO_REGISTRY.items():
-            if other_lvl == level:
-                continue
-            for kko in other_spec["allowed_verbs"]:
-                pattern = r"(?:\b|^)" + re.escape(kko) + r"(?:\b|$)"
-                if re.search(pattern, stem_lower):
-                    detected_other_level = other_lvl
-                    detected_other_kko = kko
-                    break
-            if detected_other_level:
-                break
-
-        # Evaluasi Hasil
-        if matched_kko:
-            return {
-                "is_valid": True,
-                "question_stem": question_stem,
-                "matched_kko": matched_kko,
-                "detected_level": level,
-                "error_reason": "",
-                "feedback_prompt": ""
-            }
-        
-        # Kasus Gagal: KKO Target Tidak Ditemukan
-        if detected_other_level:
+        # 2. Cek kalimat tanya bebas di awal tanpa KKO imperatif
+        if INTERROGATIVE_START_RE.match(stem_lower):
             reason = (
-                f"Penyimpangan Kognitif (Cognitive Drift): Pertanyaan terdeteksi menggunakan KKO '{detected_other_kko}' "
-                f"yang merupakan ciri khas level {detected_other_level} ({KKO_REGISTRY[detected_other_level]['nama']}), "
+                f"Pertanyaan berbentuk kalimat tanya bebas tanpa KKO imperatif pembuka target {level}: "
+                f"'{question_stem}'."
+            )
+            return {
+                "is_valid": False,
+                "question_stem": question_stem,
+                "matched_kko": None,
+                "detected_level": "Kalimat Tanya Bebas",
+                "error_reason": reason,
+                "feedback_prompt": (
+                    f"[REVISI KOGNITIF]: {reason} "
+                    f"Wajib membuka kalimat pertanyaan dengan KKO baku target {level} ({spec['nama']}): "
+                    f"{', '.join(allowed_kkos[:4])}."
+                ),
+            }
+
+        # 3. Pencocokan KKO terpanjang pada posisi pertama (longest-match first)
+        primary = cls._find_primary_kko(stem_lower)
+        if primary is not None:
+            _, matched_kko, detected_lvl = primary
+            if detected_lvl == level:
+                return {
+                    "is_valid": True,
+                    "question_stem": question_stem,
+                    "matched_kko": matched_kko,
+                    "detected_level": level,
+                    "error_reason": "",
+                    "feedback_prompt": "",
+                }
+            reason = (
+                f"Penyimpangan Kognitif (Cognitive Drift): Pertanyaan terdeteksi menggunakan KKO '{matched_kko}' "
+                f"yang merupakan ciri khas level {detected_lvl} ({KKO_REGISTRY[detected_lvl]['nama']}), "
                 f"bukan level target {level} ({spec['nama']})."
             )
+            detected_out = detected_lvl
         else:
             reason = (
                 f"Kata Kerja Operasional (KKO) baku {level} tidak ditemukan dalam kalimat pertanyaan: '{question_stem}'."
             )
+            detected_out = "Tidak Terklasifikasi"
 
         feedback_prompt = (
-            f"[REVISI KOGNITIF - KKO BELUM SESUAI]: {reason}\n"
-            f"Ketentuan Wajib Regenerasi Level {level} ({spec['nama']}):\n"
-            f"1. Anda WAJIB membuka kalimat pertanyaan persis dengan kata: '{allowed_kkos[0].capitalize()}' "
-            f"atau salah satu dari: {', '.join(allowed_kkos[:4])}.\n"
-            f"2. Pastikan tugas kognitif siswa adalah {spec['deskripsi_kognitif']}.\n"
-            f"Rumuskan ulang satu butir pertanyaan yang benar sekarang!"
+            f"[REVISI KOGNITIF]: {reason} "
+            f"Wajib membuka kalimat pertanyaan dengan KKO baku target {level} ({spec['nama']}): "
+            f"{', '.join(allowed_kkos[:4])}, serta menyesuaikan operasi kognitif ({spec['deskripsi_kognitif']})."
         )
-
         return {
             "is_valid": False,
             "question_stem": question_stem,
             "matched_kko": None,
-            "detected_level": detected_other_level or "Tidak Terklasifikasi",
+            "detected_level": detected_out,
             "error_reason": reason,
-            "feedback_prompt": feedback_prompt
+            "feedback_prompt": feedback_prompt,
         }

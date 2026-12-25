@@ -35,6 +35,10 @@ TEXTBOOK_NOISE_RE = re.compile(
 BIO_KW = re.compile(
     r"\b(sel|organel|mitokondria|kloroplas|jantung|paru|pernapasan|pencernaan|ginjal|kulit|ekosistem|"
     r"rantai makanan|jaring|biosfer|gen|dna|kromosom|enzim|hormon|tumbuhan|bunga|daun|akar|saraf|"
+    r"kelenjar|endokrin|homeostasis|ovarium|testis|reproduksi|genetika|fenotipe|genotipe|alel|dominan|resesif|"
+    r"pisces|amfibia|amibia|reptilia|aves|mamalia|bakteri|virus|jamur|mikroskop|bioteknologi|tulang|otot|darah|"
+    r"fotosintesis|respirasi|ekologi|populasi|komunitas|habitat|herbivora|karnivora|omnivora|dekomposer|klorofil|"
+    r"stomata|xilem|floem|embrio|zigot|indera|indra|keanekaragaman hayati|makhluk hidup|hewan|tumbuh|"
     r"cell|plant|leaf|flower|food web|food chain|predator|prey|organism|animal|heart|lung|"
     r"brain|digest|organ|photosynthesis|ecosystem|consumer|producer|decomposer|life cycle|larva|insect)\b",
     re.IGNORECASE,
@@ -42,12 +46,19 @@ BIO_KW = re.compile(
 CHEM_KW = re.compile(
     r"\b(atom|elektron|proton|neutron|molekul|ion|ikatan|asam|basa|ph|reaksi kimia|entalpi|"
     r"molar|titrasi|elektrolisis|larutan|senyawa|unsur|koloid|laju reaksi|"
+    r"garam|campuran|pemisahan|distilasi|filtrasi|kromatografi|sublimasi|evaporasi|tabel periodik|valensi|"
+    r"kovalen|ionik|logam|nonlogam|oksidasi|reduksi|korosi|karat|efek rumah kaca|gas rumah kaca|karbon dioksida|"
+    r"ozon|zat padat|zat cair|zat gas|perubahan kimia|katalis|eksoterm|endoterm|stoikiometri|konsentrasi|"
     r"electron|proton|neutron|molecule|element|periodic|acid|base|beaker|flask|reaction|compound|mixture)\b",
     re.IGNORECASE,
 )
 PHY_KW = re.compile(
     r"\b(gaya|vektor|kecepatan|percepatan|hukum newton|energi|usaha|daya|kalor|listrik|"
     r"rangkaian|hambatan|ohm|tegangan|arus listrik|magnet|lensa|cermin|optik|gelombang|bunyi|cahaya|katrol|"
+    r"suhu|termometer|pemuaian|tekanan|massa jenis|kerapatan|gerak|lintasan|perpindahan|kelajuan|gravitasi|"
+    r"gesekan|tuas|pengungkit|bidang miring|pesawat sederhana|impuls|momentum|rotasi|revolusi|planet|satelit|"
+    r"tata surya|gerhana|getaran|frekuensi|amplitudo|periode|resonansi|pembiasan|pemantulan|induksi|transformator|"
+    r"generator|motor listrik|muatan listrik|panel surya|pembangkit listrik|"
     r"circuit|battery|bulb|resistor|switch|magnet|force|gravity|friction|prism|light|mirror|lens|wave|pulley|lever|gear|volt|current|pendulum)\b",
     re.IGNORECASE,
 )

@@ -1,0 +1,135 @@
+"""Tests verifying strict alignment with Proposal (16 Dec 2026) procedures."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+import re
+import unittest
+
+import numpy as np
+import yaml
+
+from src.cognitive_control.lexical_verifier import LexicalVerifier
+from src.evaluation.compliance_metrics import compute_cohens_kappa, evaluate_batch_compliance
+from src.evaluation.resource_profiler import ResourceProfiler
+from src.modular_pipeline.fact_fusion import FactFusionEngine
+from src.modular_pipeline.object_detector import DiagramObjectDetector, letterbox_padding
+
+ROOT_DIR = Path(__file__).resolve().parent.parent
+
+
+class TestProposalCompliance(unittest.TestCase):
+    def test_longest_match_first_uraikan_hubungan(self) -> None:
+        text = "Pertanyaan: Uraikan hubungan antara arus dan tegangan pada gambar!\nKunci Jawaban Singkat: Berbanding lurus"
+        res_c2 = LexicalVerifier.verify(text, "C2")
+        self.assertFalse(res_c2["is_valid"])
+        self.assertEqual(res_c2["detected_level"], "C4")
+
+        res_c4 = LexicalVerifier.verify(text, "C4")
+        self.assertTrue(res_c4["is_valid"])
+        self.assertEqual(res_c4["matched_kko"], "uraikan hubungan")
+
+    def test_earliest_position_beats_later_longer_verb(self) -> None:
+        text = "Pertanyaan: Evaluasilah elemen tersebut beserta bukti identifikasi dari grafik!"
+        res = LexicalVerifier.verify(text, "C5")
+        self.assertTrue(res["is_valid"])
+        self.assertEqual(res["matched_kko"], "evaluasilah")
+
+    def test_interrogative_openers_rejected(self) -> None:
+        for q in (
+            "Pertanyaan: Mengapa lampu L1 padam jika sakelar dibuka?",
+            "Pertanyaan: Bagaimana alur reaksi terang terjadi?",
+            "Pertanyaan: Apa akibat jika hambatan diperbesar?",
+        ):
+            res = LexicalVerifier.verify(q, "C4")
+            self.assertFalse(res["is_valid"], q)
+
+    def test_cr_kko_iter1_vs_final_and_kappa(self) -> None:
+        batch = [
+            {
+                "bloom_level": "C4",
+                "question_stem": "Analisislah perubahan arus jika sakelar dibuka!",
+                "total_iterations": 2,
+                "status": "CONVERGED_SUCCESS",
+                "history": [{"is_valid": False}, {"is_valid": True}],
+            },
+            {
+                "bloom_level": "C1",
+                "question_stem": "Sebutkan nama organel A!",
+                "total_iterations": 1,
+                "status": "CONVERGED_SUCCESS",
+                "history": [{"is_valid": True}],
+            },
+        ]
+        comp = evaluate_batch_compliance(batch)
+        self.assertEqual(comp["cr_kko_iter1_percent"], 50.0)
+        self.assertEqual(comp["cr_kko_percent"], 100.0)
+        self.assertEqual(comp["fallback_count"], 0)
+
+        kp = compute_cohens_kappa([5, 4, 2, 1], [4, 5, 3, 2])
+        self.assertEqual(kp["raw_agreement_percent"], 100.0)
+        self.assertEqual(kp["cohens_kappa"], 1.0)
+
+    def test_fact_fusion_unknown_and_spatial_graph(self) -> None:
+        engine = FactFusionEngine(conf_threshold=0.45)
+        fused = engine.fuse(
+            1000,
+            1000,
+            [{"bbox": [100, 100, 400, 400], "label": "resistor", "confidence": 0.9}],
+            [
+                {"bbox": [150, 150, 200, 200], "text": "10 ohm", "confidence": 0.95},
+                {"bbox": [600, 600, 700, 650], "text": "xyz", "confidence": 0.2},
+            ],
+            domain="Fisika",
+        )
+        self.assertEqual(fused["metadata"]["unknown_count"], 1)
+        self.assertGreaterEqual(fused["metadata"]["spatial_graph_nodes"], 3)
+        self.assertGreaterEqual(fused["metadata"]["spatial_graph_edges"], 1)
+        ctx = engine.to_prompt_context(fused)
+        self.assertIn("unknown", ctx)
+
+    def test_yolo_physics_gate_and_letterbox(self) -> None:
+        self.assertTrue(DiagramObjectDetector._is_physics_domain("Fisika"))
+        self.assertFalse(DiagramObjectDetector._is_physics_domain("Biologi"))
+        self.assertFalse(DiagramObjectDetector._is_physics_domain("Kimia"))
+        self.assertFalse(DiagramObjectDetector._is_physics_domain("Matematika"))
+
+        img = np.zeros((300, 600, 3), dtype=np.uint8)
+        padded, scale, pad_x, pad_y = letterbox_padding(img, size=640)
+        self.assertEqual(padded.shape, (640, 640, 3))
+        self.assertAlmostEqual(scale, 640 / 600, places=3)
+        self.assertEqual(pad_x, 0)
+        self.assertGreater(pad_y, 0)
+
+    def test_nvml_or_smi_vram_readable(self) -> None:
+        vram = ResourceProfiler.get_gpu_vram_mb()
+        self.assertIsInstance(vram, float)
+        self.assertGreaterEqual(vram, 0.0)
+
+    @unittest.skipUnless((ROOT_DIR / "data" / "circuit_yolo" / "data.yaml").exists(), "YOLO data absent.")
+    def test_circuit_yolo_10_active_classes_and_portable_yaml(self) -> None:
+        cfg = yaml.safe_load((ROOT_DIR / "data" / "circuit_yolo" / "data.yaml").read_text(encoding="utf-8"))
+        self.assertEqual(cfg["nc"], 10)
+        self.assertEqual(len(cfg["names"]), 10)
+        self.assertNotIn("transformer", cfg["names"])
+        self.assertNotIn("path", cfg)
+
+    @unittest.skipUnless((ROOT_DIR / "data" / "datasets" / "train.jsonl").exists(), "Datasets absent.")
+    def test_dataset_clean_hanzi_and_proposal_counts(self) -> None:
+        hz = re.compile(r"[\u4e00-\u9fff]")
+        with open(ROOT_DIR / "data" / "datasets" / "train.jsonl", encoding="utf-8") as fh:
+            tr = [json.loads(l) for l in fh]
+        with open(ROOT_DIR / "data" / "datasets" / "val.jsonl", encoding="utf-8") as fh:
+            va = [json.loads(l) for l in fh]
+        self.assertEqual(len(tr), 2627)
+        self.assertEqual(len(va), 442)
+        for r in tr + va:
+            self.assertIsNone(hz.search(r["question"]), r["id"])
+            self.assertIsNone(hz.search(r["answer"]), r["id"])
+            if r["source_dataset"] not in ("sibi_kurmer", "osn_2025"):
+                self.assertTrue(r["answer"].strip(), r["id"])
+
+
+if __name__ == "__main__":
+    unittest.main()

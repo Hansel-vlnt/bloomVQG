@@ -1,17 +1,23 @@
 """Modul Fact Fusion: Menyelaraskan luaran spasial Object Detection & OCR menjadi JSON Terstruktur.
-Menghubungkan geometri 2D, teks label, dan relasi topologi diagram ke representasi simbolik eksplisit.
+Menggunakan shapely untuk relasi poligon/jarak, networkx untuk graf keterhubungan spasial,
+dan penandaan "unknown" pada bacaan berkepercayaan rendah sesuai Proposal Bab III & Lampiran 3.
 """
 
+from __future__ import annotations
+
 import math
-from typing import Dict, List, Any, Tuple, Optional
+from typing import Any, Dict, List, Tuple
+
+import networkx as nx
+from shapely.geometry import Point, box as shapely_box
 
 
 class FactFusionEngine:
     """Mesin penyelarasan spasial dan pembentukan fakta terstruktur dari elemen visual diagram."""
 
-    def __init__(self, proximity_threshold: float = 250.0):
-        # Threshold jarak Euclidean maksimum (dalam skala normalisasi 0-1000) untuk asosiasi label ke objek
+    def __init__(self, proximity_threshold: float = 250.0, conf_threshold: float = 0.45):
         self.proximity_threshold = proximity_threshold
+        self.conf_threshold = conf_threshold
 
     @staticmethod
     def normalize_box(box: List[float], img_w: int, img_h: int) -> List[int]:
@@ -26,34 +32,28 @@ class FactFusionEngine:
     @staticmethod
     def get_centroid(box: List[int]) -> Tuple[int, int]:
         """Menghitung titik pusat (centroid) kotak pembatas [x1, y1, x2, y2]."""
-        cx = (box[0] + box[2]) // 2
-        cy = (box[1] + box[3]) // 2
-        return cx, cy
+        return (box[0] + box[2]) // 2, (box[1] + box[3]) // 2
 
     @staticmethod
     def is_contained(point: Tuple[int, int], box: List[int]) -> bool:
-        """Memeriksa apakah sebuah titik berada di dalam kotak pembatas."""
-        px, py = point
-        return box[0] <= px <= box[2] and box[1] <= py <= box[3]
+        """Memeriksa apakah sebuah titik berada di dalam kotak pembatas memakai shapely."""
+        return shapely_box(*box).covers(Point(*point))
 
     @staticmethod
     def calculate_direction(p_from: Tuple[int, int], p_to: Tuple[int, int]) -> str:
         """Menghitung arah kardinal relatif dari p_to terhadap p_from."""
         dx = p_to[0] - p_from[0]
         dy = p_to[1] - p_from[1]
-        
         if abs(dx) < 30 and abs(dy) < 30:
             return "di dalam / sangat dekat"
-        
         angle = math.degrees(math.atan2(dy, dx))
         if -45 <= angle <= 45:
             return "sebelah kanan"
-        elif 45 < angle <= 135:
+        if 45 < angle <= 135:
             return "sebelah bawah"
-        elif -135 <= angle < -45:
+        if -135 <= angle < -45:
             return "sebelah atas"
-        else:
-            return "sebelah kiri"
+        return "sebelah kiri"
 
     def fuse(
         self,
@@ -61,92 +61,137 @@ class FactFusionEngine:
         image_height: int,
         detected_objects: List[Dict[str, Any]],
         extracted_texts: List[Dict[str, Any]],
-        domain: str = "Sains/Matematika"
+        domain: str = "Sains/Matematika",
     ) -> Dict[str, Any]:
-        """Menggabungkan entitas objek dan teks ke dalam skema JSON Fakta Visual."""
-        normalized_objects = []
+        """Menggabungkan entitas objek dan teks ke dalam skema JSON Fakta Visual dan graf topologi."""
+        graph = nx.Graph()
+        normalized_objects: List[Dict[str, Any]] = []
+        obj_polys: List[Any] = []
+
         for i, obj in enumerate(detected_objects):
             raw_box = obj.get("bbox", [0, 0, image_width, image_height])
             norm_box = self.normalize_box(raw_box, image_width, image_height)
             cx, cy = self.get_centroid(norm_box)
-            normalized_objects.append({
-                "id": f"obj_{i+1}",
-                "label": obj.get("label", "entitas_visual"),
-                "confidence": round(float(obj.get("confidence", 1.0)), 2),
+            conf = round(float(obj.get("confidence", 1.0)), 3)
+            label = obj.get("label", "entitas_visual") if conf >= self.conf_threshold else "unknown"
+            oid = f"obj_{i + 1}"
+            entry = {
+                "id": oid,
+                "label": label,
+                "confidence": conf,
+                "source": obj.get("source", "detector"),
                 "bbox_norm_1000": norm_box,
                 "centroid": [cx, cy],
-                "associated_labels": []
-            })
+                "associated_labels": [],
+            }
+            normalized_objects.append(entry)
+            poly = shapely_box(*norm_box)
+            obj_polys.append(poly)
+            graph.add_node(oid, kind="object", label=label, conf=conf)
 
-        normalized_texts = []
+        # Tambah relasi kedekatan/irisan antar objek menggunakan shapely + networkx
+        spatial_edges: List[Dict[str, Any]] = []
+        for i in range(len(normalized_objects)):
+            for j in range(i + 1, len(normalized_objects)):
+                dist = float(obj_polys[i].distance(obj_polys[j]))
+                if obj_polys[i].intersects(obj_polys[j]):
+                    rel = "beririsan"
+                elif dist <= 60.0:
+                    rel = "berdekatan"
+                else:
+                    continue
+                u, v = normalized_objects[i]["id"], normalized_objects[j]["id"]
+                graph.add_edge(u, v, relation=rel, distance=round(dist, 1))
+                spatial_edges.append({"from": u, "to": v, "relation": rel, "distance": round(dist, 1)})
+
+        normalized_texts: List[Dict[str, Any]] = []
         for j, txt in enumerate(extracted_texts):
+            raw_text = str(txt.get("text", "")).strip()
+            if not raw_text:
+                continue
             raw_box = txt.get("bbox", [0, 0, 50, 50])
             norm_box = self.normalize_box(raw_box, image_width, image_height)
             cx, cy = self.get_centroid(norm_box)
-            text_str = txt.get("text", "").strip()
-            if text_str:
-                normalized_texts.append({
-                    "id": f"txt_{j+1}",
-                    "text": text_str,
-                    "bbox_norm_1000": norm_box,
-                    "centroid": [cx, cy],
-                    "target_object": None,
-                    "relative_position": "tidak terikat"
-                })
+            conf = round(float(txt.get("confidence", 1.0)), 3)
+            uncertain = bool(txt.get("uncertain", False)) or (conf < self.conf_threshold)
+            display_text = "unknown" if uncertain else raw_text
+            tid = f"txt_{j + 1}"
+            txt_entry = {
+                "id": tid,
+                "text": display_text,
+                "raw_text": raw_text,
+                "confidence": conf,
+                "uncertain": uncertain,
+                "bbox_norm_1000": norm_box,
+                "centroid": [cx, cy],
+                "target_object": None,
+                "relative_position": "tidak terikat",
+            }
+            normalized_texts.append(txt_entry)
+            graph.add_node(tid, kind="text", label=display_text, conf=conf)
 
-        # Penyelarasan Spasial: Menghubungkan Teks ke Objek
+        # Penyelarasan Spasial Teks -> Objek menggunakan shapely covers & polygon distance
         for txt_entry in normalized_texts:
             t_center = tuple(txt_entry["centroid"])
-            closest_obj = None
+            t_pt = Point(*t_center)
+            t_poly = shapely_box(*txt_entry["bbox_norm_1000"])
+            inside_idx = None
+            closest_idx = None
             min_dist = float("inf")
-            inside_obj = None
 
-            for obj_entry in normalized_objects:
-                o_box = obj_entry["bbox_norm_1000"]
-                o_center = tuple(obj_entry["centroid"])
-
-                # Cek apakah teks berada di dalam kotak objek
-                if self.is_contained(t_center, o_box):
-                    inside_obj = obj_entry
+            for idx, (obj_entry, poly) in enumerate(zip(normalized_objects, obj_polys)):
+                if poly.covers(t_pt):
+                    inside_idx = idx
                     break
-
-                # Hitung jarak Euclidean antarpusat
-                dist = math.hypot(t_center[0] - o_center[0], t_center[1] - o_center[1])
+                dist = float(t_poly.distance(poly))
                 if dist < min_dist:
                     min_dist = dist
-                    closest_obj = obj_entry
+                    closest_idx = idx
 
-            if inside_obj:
-                txt_entry["target_object"] = inside_obj["id"]
+            if inside_idx is not None:
+                target = normalized_objects[inside_idx]
+                txt_entry["target_object"] = target["id"]
                 txt_entry["relative_position"] = "di dalam entitas"
-                inside_obj["associated_labels"].append(txt_entry["text"])
-            elif closest_obj and min_dist <= self.proximity_threshold:
-                direction = self.calculate_direction(tuple(closest_obj["centroid"]), t_center)
-                txt_entry["target_object"] = closest_obj["id"]
+                target["associated_labels"].append(txt_entry["text"])
+                graph.add_edge(txt_entry["id"], target["id"], relation="di_dalam", distance=0.0)
+            elif closest_idx is not None and min_dist <= self.proximity_threshold:
+                target = normalized_objects[closest_idx]
+                direction = self.calculate_direction(tuple(target["centroid"]), t_center)
+                txt_entry["target_object"] = target["id"]
                 txt_entry["relative_position"] = direction
-                closest_obj["associated_labels"].append(f"{txt_entry['text']} ({direction})")
+                target["associated_labels"].append(f"{txt_entry['text']} ({direction})")
+                graph.add_edge(txt_entry["id"], target["id"], relation=direction, distance=round(min_dist, 1))
 
-        # Sintesis Kalimat Fakta Eksplisit
-        explicit_facts = []
+        explicit_facts: List[str] = []
         for obj in normalized_objects:
-            labels_desc = ", ".join(obj["associated_labels"]) if obj["associated_labels"] else "tanpa label penjelas"
-            fact = f"Entitas visual '{obj['label']}' terdeteksi pada posisi koordinat {obj['bbox_norm_1000']} dengan label: [{labels_desc}]."
-            explicit_facts.append(fact)
+            labels_desc = ", ".join(obj["associated_labels"]) if obj["associated_labels"] else "unknown"
+            explicit_facts.append(
+                f"Entitas visual '{obj['label']}' (conf={obj['confidence']}) terdeteksi pada koordinat "
+                f"{obj['bbox_norm_1000']} dengan label: [{labels_desc}]."
+            )
 
         unassigned_texts = [t["text"] for t in normalized_texts if not t["target_object"]]
         if unassigned_texts:
             explicit_facts.append(f"Teks/keterangan tambahan pada diagram: {', '.join(unassigned_texts)}.")
+
+        unknown_count = sum(1 for o in normalized_objects if o["label"] == "unknown") + sum(
+            1 for t in normalized_texts if t["text"] == "unknown"
+        )
 
         return {
             "metadata": {
                 "domain": domain,
                 "canvas_resolution": [image_width, image_height],
                 "total_objects": len(normalized_objects),
-                "total_text_labels": len(normalized_texts)
+                "total_text_labels": len(normalized_texts),
+                "unknown_count": unknown_count,
+                "spatial_graph_nodes": graph.number_of_nodes(),
+                "spatial_graph_edges": graph.number_of_edges(),
             },
             "visual_entities": normalized_objects,
             "text_annotations": normalized_texts,
-            "explicit_facts": explicit_facts
+            "spatial_edges": spatial_edges,
+            "explicit_facts": explicit_facts,
         }
 
     def to_prompt_context(self, fusion_output: Dict[str, Any]) -> str:
@@ -155,9 +200,12 @@ class FactFusionEngine:
             "=== FAKTA VISUAL TERVERIFIKASI DARI DIAGRAM (GROUNDED FACTS) ===",
             f"Domain: {fusion_output['metadata']['domain']}",
             f"Jumlah Objek Visual: {fusion_output['metadata']['total_objects']}",
-            "Rincian Fakta Teramati:"
+            "Rincian Fakta Teramati:",
         ]
         for fact in fusion_output["explicit_facts"]:
             lines.append(f"- {fact}")
-        lines.append("Catatan: Jangan mengarang elemen visual atau teks yang tidak tercantum dalam fakta di atas.")
+        lines.append(
+            "Catatan: Atribut 'unknown' berarti tidak terbaca/kepercayaan rendah. "
+            "Jangan mengarang angka, label, atau elemen visual yang tidak tercantum di atas."
+        )
         return "\n".join(lines)

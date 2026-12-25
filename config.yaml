@@ -11,15 +11,19 @@ paths:
 runtime:
   ollama_base_url: "http://localhost:11434"
   device: "cuda"
+  seed: 42
 
 # [JALUR A] Pipeline Modular Computer Vision - LLM
 path_a_modular:
   detector: "opencv_contour" # atau "yolo_circuit" khusus rangkaian listrik Fisika
   yolo_weights: "models/yolo_circuit_nano.pt"
+  yolo_conf_threshold: 0.35
   ocr_engine: "rapidocr" # PP-OCR ONNX CPU kamus Latin
+  ocr_conf_threshold: 0.45
   text_llm_model: "qwen3:4b-instruct"
   temperature: 0.2
   top_p: 0.9
+  seed: 42
   num_predict: 512
 
 # [JALUR B] End-to-End Vision-Language Model
@@ -28,7 +32,13 @@ path_b_vlm:
   use_cog_cot: true
   temperature: 0.2
   top_p: 0.9
+  seed: 42
   num_predict: 512
+
+evaluation:
+  bertscore_model: "LazarusNLP/NusaBERT-large"
+  warmup_runs: 1
+  warm_repeats: 3
 
 # Mekanisme Kendali Lingkar Tertutup (Closed-Loop Cognitive Control)
 cognitive_control:

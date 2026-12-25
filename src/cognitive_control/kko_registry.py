@@ -1,5 +1,5 @@
 """Kamus Resmi Kata Kerja Operasional (KKO) Taksonomi Bloom Revisi (Anderson & Krathwohl).
-Disesuaikan untuk domain evaluasi pembelajaran berbasis diagram/citra materi ajar Bahasa Indonesia.
+Diselaraskan persis dengan Proposal Lampiran 4 (kalimat perintah imperatif C1-C5 Bahasa Indonesia).
 """
 
 from typing import Dict, List, Any
@@ -9,8 +9,7 @@ KKO_REGISTRY: Dict[str, Dict[str, Any]] = {
         "nama": "Mengingat (Remembering)",
         "ranah": "LOTS",
         "allowed_verbs": [
-            "sebutkan", "identifikasi", "tunjukkan", "apa nama", 
-            "daftarkan", "bacalah", "tuliskan", "nama", "apakah nama"
+            "sebutkan", "identifikasi", "tunjukkan", "daftarkan", "bacalah", "tuliskan"
         ],
         "banned_pseudo": [
             "analisislah apa nama", "evaluasilah apa nama", "jelaskan apa nama"
@@ -25,8 +24,7 @@ KKO_REGISTRY: Dict[str, Dict[str, Any]] = {
         "nama": "Memahami (Understanding)",
         "ranah": "LOTS",
         "allowed_verbs": [
-            "jelaskan", "uraikan", "terangkan", "artikan", "makna",
-            "rangkumlah", "apa fungsi", "bagaimana alur", "bagaimana proses", "klasifikasikan"
+            "jelaskan", "uraikan", "terangkan", "artikan", "rangkumlah", "klasifikasikan"
         ],
         "banned_pseudo": [
             "hitunglah fungsi", "analisislah apa fungsi"
@@ -39,10 +37,9 @@ KKO_REGISTRY: Dict[str, Dict[str, Any]] = {
     },
     "C3": {
         "nama": "Menerapkan (Applying)",
-        "ranah": "LOTS",
+        "ranah": "MOTS",
         "allowed_verbs": [
-            "hitunglah", "tentukan", "kalkulasilah", "terapkan", "pecahkan",
-            "gunakan", "berapakah", "carilah nilai", "hitung", "tentukan nilai"
+            "hitunglah", "hitung", "tentukan", "kalkulasilah", "terapkan", "pecahkan", "gunakan"
         ],
         "banned_pseudo": [
             "analisislah nilai", "evaluasilah berapa"
@@ -57,9 +54,8 @@ KKO_REGISTRY: Dict[str, Dict[str, Any]] = {
         "nama": "Menganalisis (Analyzing)",
         "ranah": "HOTS",
         "allowed_verbs": [
-            "analisislah", "bandingkan", "uraikan hubungan", "apa akibat jika",
-            "apa dampak", "prediksikan akibat", "mengapa terjadi", "bedakan",
-            "selidiki hubungan", "bagaimana pengaruh"
+            "analisislah", "bandingkan", "bedakan", "prediksikan",
+            "uraikan hubungan", "selidiki hubungan"
         ],
         "banned_pseudo": [
             "analisislah nama", "analisislah apa nama", "analisislah sebutkan"
@@ -74,9 +70,8 @@ KKO_REGISTRY: Dict[str, Dict[str, Any]] = {
         "nama": "Mengevaluasi (Evaluating)",
         "ranah": "HOTS",
         "allowed_verbs": [
-            "evaluasilah", "nilailah", "kritiklah", "buktikan", "ujilah keabsahan",
-            "apakah susunan sudah tepat", "berikan justifikasi", "deteksilah kesalahan",
-            "apakah pernyataan tersebut benar"
+            "evaluasilah", "nilailah", "kritiklah", "buktikan",
+            "ujilah keabsahan", "deteksilah kesalahan"
         ],
         "banned_pseudo": [
             "evaluasilah nama", "evaluasilah sebutkan"
@@ -85,7 +80,7 @@ KKO_REGISTRY: Dict[str, Dict[str, Any]] = {
             "Menilai validitas, kesesuaian prosedur ilmiah, atau kebenaran hipotesis terhadap "
             "konfigurasi visual diagram disertai argumen kritis dan koreksi."
         ),
-        "contoh_stem": "Evaluasilah apakah rangkaian alat ukur pada gambar sudah tepat untuk mengukur tegangan jepit? Berikan kritik dan alasannya!"
+        "contoh_stem": "Evaluasilah apakah rangkaian alat ukur pada gambar sudah tepat untuk mengukur tegangan jepit!"
     }
 }
 

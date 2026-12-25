@@ -18,11 +18,17 @@ class ModularTextLLMGenerator:
 
     def __init__(
         self,
-        model_name: str = "minicpm-v:latest",
-        base_url: str = "http://localhost:11434"
+        model_name: str = "qwen3:4b-instruct",
+        base_url: str = "http://localhost:11434",
+        top_p: float = 0.9,
+        seed: int = 42,
+        num_predict: int = 512,
     ):
         self.model_name = model_name
         self.base_url = base_url.rstrip("/")
+        self.top_p = top_p
+        self.seed = seed
+        self.num_predict = num_predict
         self.generate_endpoint = f"{self.base_url}/api/generate"
 
     def build_modular_prompt(
@@ -100,7 +106,9 @@ class ModularTextLLMGenerator:
             "stream": False,
             "options": {
                 "temperature": temperature,
-                "top_p": 0.9
+                "top_p": self.top_p,
+                "seed": self.seed,
+                "num_predict": self.num_predict,
             }
         }
 

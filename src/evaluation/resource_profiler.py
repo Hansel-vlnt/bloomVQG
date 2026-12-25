@@ -1,10 +1,46 @@
-"""Modul Resource Profiler: Pemantau Latensi Inferensi, Throughput Token, dan Konsumsi Memori (RAM & VRAM).
+"""Modul Resource Profiler: Pemantau Latensi, RAM Proses, dan Puncak VRAM GPU nyata.
+Menggunakan NVML (nvidia-ml-py / pynvml) dengan fallback CLI `nvidia-smi` sehingga
+memori VRAM server Ollama eksternal maupun modul CV lokal tercatat utuh (Lampiran 3).
 """
 
+from __future__ import annotations
+
+import subprocess
+import threading
 import time
+from typing import Any, Callable, Dict, List
+
 import psutil
-import torch
-from typing import Dict, Any, Callable
+
+
+def _read_gpu_vram_nvml_or_smi() -> float:
+    """Membaca total VRAM GPU terpakai (MB) sistem lewat NVML atau nvidia-smi."""
+    try:
+        import pynvml  # provided by nvidia-ml-py
+
+        pynvml.nvmlInit()
+        try:
+            handle = pynvml.nvmlDeviceGetHandleByIndex(0)
+            info = pynvml.nvmlDeviceGetMemoryInfo(handle)
+            return round(info.used / (1024 * 1024), 2)
+        finally:
+            pynvml.nvmlShutdown()
+    except Exception:
+        pass
+
+    try:
+        out = subprocess.run(
+            ["nvidia-smi", "--query-gpu=memory.used", "--format=csv,noheader,nounits"],
+            capture_output=True,
+            text=True,
+            timeout=3,
+        )
+        if out.returncode == 0 and out.stdout.strip():
+            first_line = out.stdout.strip().splitlines()[0].strip()
+            return round(float(first_line), 2)
+    except Exception:
+        pass
+    return 0.0
 
 
 class ResourceProfiler:
@@ -12,36 +48,43 @@ class ResourceProfiler:
 
     @staticmethod
     def get_system_ram_mb() -> float:
-        """Mengambil penggunaan memori RAM proses saat ini (dalam Megabyte)."""
+        """Mengambil penggunaan memori RAM proses saat ini (MB)."""
         process = psutil.Process()
         return round(process.memory_info().rss / (1024 * 1024), 2)
 
     @staticmethod
     def get_gpu_vram_mb() -> float:
-        """Mengambil alokasi memori VRAM GPU yang terpakai (dalam Megabyte)."""
-        if torch.cuda.is_available():
-            return round(torch.cuda.memory_allocated() / (1024 * 1024), 2)
-        return 0.0
+        """Mengambil total VRAM GPU terpakai (MB) mencakup Ollama & proses lokal."""
+        return _read_gpu_vram_nvml_or_smi()
 
     @classmethod
-    def profile_execution(cls, func: Callable, *args, **kwargs) -> Dict[str, Any]:
-        """Mengeksekusi fungsi sambil mencatat waktu latensi dan delta memori."""
-        if torch.cuda.is_available():
-            torch.cuda.reset_peak_memory_stats()
-
+    def profile_execution(
+        cls, func: Callable, *args, sample_interval_s: float = 0.25, **kwargs
+    ) -> Dict[str, Any]:
+        """Mengeksekusi fungsi sambil memantau puncak VRAM GPU (thread sampling) & RAM."""
         ram_before = cls.get_system_ram_mb()
         vram_before = cls.get_gpu_vram_mb()
-        
+        samples: List[float] = [vram_before]
+        stop_evt = threading.Event()
+
+        def _sampler() -> None:
+            while not stop_evt.wait(sample_interval_s):
+                samples.append(cls.get_gpu_vram_mb())
+
+        t = threading.Thread(target=_sampler, daemon=True)
+        t.start()
         start_time = time.perf_counter()
-        result = func(*args, **kwargs)
-        duration = time.perf_counter() - start_time
+        try:
+            result = func(*args, **kwargs)
+        finally:
+            duration = time.perf_counter() - start_time
+            stop_evt.set()
+            t.join(timeout=1.0)
 
         ram_after = cls.get_system_ram_mb()
         vram_after = cls.get_gpu_vram_mb()
-
-        peak_vram = 0.0
-        if torch.cuda.is_available():
-            peak_vram = round(torch.cuda.max_memory_allocated() / (1024 * 1024), 2)
+        samples.append(vram_after)
+        peak_vram = max(samples) if samples else 0.0
 
         return {
             "result": result,
@@ -50,5 +93,5 @@ class ResourceProfiler:
             "ram_after_mb": ram_after,
             "vram_before_mb": vram_before,
             "vram_after_mb": vram_after,
-            "peak_vram_mb": peak_vram
+            "peak_vram_mb": round(peak_vram, 2),
         }
