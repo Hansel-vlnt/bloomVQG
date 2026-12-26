@@ -59,17 +59,17 @@ class DiagramOCRExtractor:
             raise ValueError(f"Gagal membaca citra dengan OpenCV: {image_path}")
 
         orig_h, orig_w = img_bgr.shape[:2]
-        img_rgb = cv2.cvtColor(img_bgr, cv2.COLOR_BGR2RGB)
+        # RapidOCR mengharapkan input numpy ndarray dalam format BGR (OpenCV)
         if self.upscale_factor > 1.0:
             img_proc = cv2.resize(
-                img_rgb,
+                img_bgr,
                 None,
                 fx=self.upscale_factor,
                 fy=self.upscale_factor,
                 interpolation=cv2.INTER_CUBIC,
             )
         else:
-            img_proc = img_rgb
+            img_proc = img_bgr
 
         pad = self.border_px
         if pad > 0:

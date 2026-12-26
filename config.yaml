@@ -17,7 +17,7 @@ runtime:
 path_a_modular:
   detector: "opencv_contour" # atau "yolo_circuit" khusus rangkaian listrik Fisika
   yolo_weights: "models/yolo_circuit_nano.pt"
-  yolo_conf_threshold: 0.35
+  yolo_conf_threshold: 0.50
   ocr_engine: "rapidocr" # PP-OCR ONNX CPU kamus Latin
   ocr_conf_threshold: 0.45
   text_llm_model: "qwen3:4b-instruct"
@@ -47,20 +47,20 @@ cognitive_control:
   strict_kko_check: true
   ban_pseudo_hots: true
 
-# Kamus Ringkas Taksonomi Bloom (Detail lengkap di src/cognitive_control/kko_registry.py)
+# Kamus Ringkas Taksonomi Bloom (Selaras Lampiran 4 & src/cognitive_control/kko_registry.py)
 bloom_taxonomy:
   C1:
     name: "Mengingat (Remembering)"
-    kko: ["sebutkan", "identifikasi", "tunjukkan", "apa nama"]
+    kko: ["sebutkan", "identifikasi", "tunjukkan", "daftarkan", "bacalah", "tuliskan"]
   C2:
     name: "Memahami (Understanding)"
-    kko: ["jelaskan", "uraikan", "terangkan", "apa fungsi"]
+    kko: ["jelaskan", "uraikan", "terangkan", "artikan", "rangkumlah", "klasifikasikan"]
   C3:
     name: "Menerapkan (Applying)"
-    kko: ["hitunglah", "tentukan", "gunakan", "kalkulasilah"]
+    kko: ["hitunglah", "hitung", "tentukan", "kalkulasilah", "terapkan", "pecahkan", "gunakan"]
   C4:
     name: "Menganalisis (Analyzing)"
-    kko: ["analisislah", "bandingkan", "mengapa terjadi", "apa akibat jika", "apa dampak"]
+    kko: ["analisislah", "bandingkan", "bedakan", "prediksikan", "uraikan hubungan", "selidiki hubungan"]
   C5:
     name: "Mengevaluasi (Evaluating)"
-    kko: ["evaluasilah", "nilailah", "kritiklah", "buktikan", "apakah susunan sudah tepat"]
+    kko: ["evaluasilah", "nilailah", "kritiklah", "buktikan", "ujilah keabsahan", "deteksilah kesalahan"]

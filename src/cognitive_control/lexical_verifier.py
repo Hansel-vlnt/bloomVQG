@@ -30,7 +30,7 @@ class LexicalVerifier:
         if not raw_output:
             return ""
 
-        text = raw_output.strip()
+        text = re.sub(r"<think>.*?</think>", "", raw_output, flags=re.IGNORECASE | re.DOTALL).strip()
 
         q_match = re.search(
             r"(?:\*\*|\#\#)?\s*Pertanyaan\s*(?:\*\*)?:\s*(.*?)(?=\n\s*(?:\*\*|\#\#)?\s*(?:Kunci Jawaban|Jawaban|Penjelasan|Kunci|\[Konsep|\[Bukti|\*\*Bukti)|$)",
@@ -39,9 +39,9 @@ class LexicalVerifier:
         )
         if q_match:
             extracted = re.sub(r"^\*+|\*+$", "", q_match.group(1).strip()).strip()
-            first_q_line = extracted.splitlines()[0].strip() if extracted.splitlines() else extracted
-            if first_q_line:
-                return first_q_line
+            joined_q = " ".join(ln.strip() for ln in extracted.splitlines() if ln.strip())
+            if joined_q:
+                return joined_q
 
         json_q = re.search(r'"(?:question_stem|question)":\s*"([^"]+)"', text)
         if json_q:

@@ -33,7 +33,7 @@ class DiagramObjectDetector:
     def __init__(
         self,
         yolo_model_path: Optional[str] = None,
-        yolo_conf_threshold: float = 0.35,
+        yolo_conf_threshold: float = 0.50,
     ):
         self.yolo_model_path = yolo_model_path
         self.yolo_conf_threshold = yolo_conf_threshold
@@ -131,8 +131,8 @@ class DiagramObjectDetector:
         # YOLO hanya diaktifkan jika mata pelajaran Fisika dan bobot tersedia
         if self.yolo_model is not None and self._is_physics_domain(subject_domain):
             padded, scale, pad_x, pad_y = letterbox_padding(img_bgr, size=640)
-            padded_rgb = cv2.cvtColor(padded, cv2.COLOR_BGR2RGB)
-            results = self.yolo_model(padded_rgb, conf=self.yolo_conf_threshold, verbose=False)
+            # Ultralytics mengharapkan input numpy ndarray dalam format BGR (OpenCV)
+            results = self.yolo_model(padded, conf=self.yolo_conf_threshold, verbose=False)
             boxes_out: List[Dict[str, Any]] = []
             for r in results:
                 for box in r.boxes:

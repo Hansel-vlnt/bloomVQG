@@ -32,6 +32,7 @@ htmlcov/
 .idea/
 .DS_Store
 Thumbs.db
+graphify-out/
 
 # Model Weights & Binary Checkpoints
 models/*

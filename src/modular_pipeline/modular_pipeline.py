@@ -25,7 +25,7 @@ class ModularCVLLMPipeline:
         llm_model: str = "qwen3:4b-instruct",
         ollama_url: str = "http://localhost:11434",
         yolo_model_path: Optional[str] = "models/yolo_circuit_nano.pt",
-        yolo_conf_threshold: float = 0.35,
+        yolo_conf_threshold: float = 0.50,
         ocr_conf_threshold: float = 0.45,
         top_p: float = 0.9,
         seed: int = 42,

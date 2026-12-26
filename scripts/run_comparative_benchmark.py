@@ -102,7 +102,7 @@ def run_scenario(
             llm_model=spec["model"],
             ollama_url=ollama_url,
             yolo_model_path=cfg_a.get("yolo_weights", "models/yolo_circuit_nano.pt"),
-            yolo_conf_threshold=float(cfg_a.get("yolo_conf_threshold", 0.35)),
+            yolo_conf_threshold=float(cfg_a.get("yolo_conf_threshold", 0.50)),
             ocr_conf_threshold=float(cfg_a.get("ocr_conf_threshold", 0.45)),
             top_p=float(cfg_a.get("top_p", 0.9)),
             seed=int(cfg_a.get("seed", 42)),

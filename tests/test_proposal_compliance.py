@@ -45,6 +45,25 @@ class TestProposalCompliance(unittest.TestCase):
             res = LexicalVerifier.verify(q, "C4")
             self.assertFalse(res["is_valid"], q)
 
+    def test_multiline_question_and_think_tags(self) -> None:
+        raw = (
+            "<think>Pertimbangkan hukum Ohm dulu.</think>\n"
+            "Pertanyaan:\n"
+            "Berdasarkan gambar rangkaian tersebut,\n"
+            "analisislah pengaruh membuka sakelar S1 terhadap lampu L2!\n\n"
+            "Kunci Jawaban Singkat:\nLampu L2 padam."
+        )
+        res = LexicalVerifier.verify(raw, "C4")
+        self.assertTrue(res["is_valid"])
+        self.assertEqual(res["matched_kko"], "analisislah")
+        self.assertIn("lampu L2", res["question_stem"])
+
+    def test_bgr_no_channel_swap_in_cv_modules(self) -> None:
+        det_src = (ROOT_DIR / "src" / "modular_pipeline" / "object_detector.py").read_text(encoding="utf-8")
+        ocr_src = (ROOT_DIR / "src" / "modular_pipeline" / "ocr_extractor.py").read_text(encoding="utf-8")
+        self.assertNotIn("COLOR_BGR2RGB", det_src)
+        self.assertNotIn("COLOR_BGR2RGB", ocr_src)
+
     def test_cr_kko_iter1_vs_final_and_kappa(self) -> None:
         batch = [
             {
