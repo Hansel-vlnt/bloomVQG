@@ -117,17 +117,20 @@ def compute_bertscore(
     """Menghitung rata-rata BERTScore (P/R/F1) memakai backbone Indonesia (NusaBERT-large)."""
     if len(candidates) != len(references) or not candidates:
         raise ValueError("Daftar candidates dan references harus sama panjang dan tidak kosong.")
-    from bert_score import score as bs_score
+    from bert_score import BERTScorer
 
-    P, R, F1 = bs_score(
-        candidates,
-        references,
+    scorer = BERTScorer(
         model_type=model_type,
         num_layers=17 if "nusabert-large" in model_type.lower() else None,
         batch_size=batch_size,
         device=device,
-        verbose=False,
     )
+    # NusaBERT-large membiarkan tokenizer.model_max_length = 1e30 -> memicu OverflowError di tokenizers Rust
+    max_pos = int(getattr(scorer._model.config, "max_position_embeddings", 512))
+    if getattr(scorer._tokenizer, "model_max_length", max_pos) > max_pos:
+        scorer._tokenizer.model_max_length = max_pos
+
+    P, R, F1 = scorer.score(candidates, references, batch_size=batch_size, verbose=False)
     return {
         "bertscore_precision": round(float(P.mean().item()), 4),
         "bertscore_recall": round(float(R.mean().item()), 4),
