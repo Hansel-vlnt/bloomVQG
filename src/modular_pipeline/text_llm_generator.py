@@ -41,8 +41,13 @@ class ModularTextLLMGenerator:
         """Menyusun prompt teks terstruktur berdasarkan fakta JSON diagram."""
         level = bloom_level.upper().strip()
         spec = get_bloom_spec(level)
-        primary_kko = spec["allowed_verbs"][0].capitalize()
-        kko_samples = ", ".join([f"'{k}'" for k in spec["allowed_verbs"][:4]])
+        # Lampiran 4 C3: untuk Biologi/Kimia non-numerik, utamakan 'tentukan'/'terapkan' tanpa memaksa 'hitunglah'
+        if level == "C3" and any(tag in (subject_domain or "").lower() for tag in ("biologi", "kimia")):
+            verbs = ["tentukan", "terapkan", "gunakan", "hitunglah"]
+        else:
+            verbs = spec["allowed_verbs"][:4]
+        primary_kko = verbs[0].capitalize()
+        kko_samples = ", ".join([f"'{k}'" for k in verbs])
 
         prompt_lines = [
             f"Anda adalah seorang pakar penyusun instrumen evaluasi pembelajaran materi {subject_domain} tingkat sekolah menengah.",
@@ -56,6 +61,7 @@ class ModularTextLLMGenerator:
             "",
             "=== BATASAN KETAT ===",
             "- Rumuskan soal HANYA dari entitas dan fakta yang terdaftar di atas. Jangan mengarang objek baru!",
+            "- Jangan menuliskan istilah teknis detektor (seperti 'wilayah_berwarna', 'bidang_diagram_utama', atau angka koordinat bbox) ke dalam kalimat soal siswa.",
         ]
 
         if level in ["C4", "C5"]:

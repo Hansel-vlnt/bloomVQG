@@ -120,6 +120,11 @@ def run_scenario(
         )
         temp = float(cfg_b.get("temperature", 0.2))
 
+    # Lepas model Ollama dari skenario sebelumnya agar cold-start & puncak VRAM murni milik skenario ini
+    unloaded = ResourceProfiler.unload_ollama_models(ollama_url)
+    if unloaded:
+        print(f"[{spec['name']}] unloaded previous Ollama models: {unloaded}", flush=True)
+
     # 1x warm-up (dicatat terpisah sebagai cold start, tidak masuk rata-rata warm)
     first = cases[0]
     first_img = str(ROOT_DIR / first["image_path"])

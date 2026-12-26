@@ -22,9 +22,13 @@ def build_vlm_prompt(
     """
     level = bloom_level.upper().strip()
     spec = get_bloom_spec(level)
-    
-    primary_kko = spec["allowed_verbs"][0].capitalize()
-    kko_samples = ", ".join([f"'{k}'" for k in spec["allowed_verbs"][:4]])
+    # Lampiran 4 C3: untuk Biologi/Kimia non-numerik, utamakan 'tentukan'/'terapkan' tanpa memaksa 'hitunglah'
+    if level == "C3" and any(tag in (subject_domain or "").lower() for tag in ("biologi", "kimia")):
+        verbs = ["tentukan", "terapkan", "gunakan", "hitunglah"]
+    else:
+        verbs = spec["allowed_verbs"][:4]
+    primary_kko = verbs[0].capitalize()
+    kko_samples = ", ".join([f"'{k}'" for k in verbs])
     
     prompt_lines = [
         f"Anda adalah seorang pakar penyusun instrumen evaluasi pembelajaran materi {subject_domain} tingkat sekolah menengah (SMP/SMA).",

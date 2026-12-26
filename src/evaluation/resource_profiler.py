@@ -5,9 +5,11 @@ memori VRAM server Ollama eksternal maupun modul CV lokal tercatat utuh (Lampira
 
 from __future__ import annotations
 
+import json
 import subprocess
 import threading
 import time
+import urllib.request
 from typing import Any, Callable, Dict, List
 
 import psutil
@@ -56,6 +58,38 @@ class ResourceProfiler:
     def get_gpu_vram_mb() -> float:
         """Mengambil total VRAM GPU terpakai (MB) mencakup Ollama & proses lokal."""
         return _read_gpu_vram_nvml_or_smi()
+
+    @staticmethod
+    def unload_ollama_models(ollama_url: str = "http://localhost:11434", timeout_s: float = 10.0) -> List[str]:
+        """Melepas seluruh model aktif di VRAM Ollama agar ukur cold-start dan puncak VRAM antar-skenario terisolasi."""
+        base = ollama_url.rstrip("/")
+        unloaded: List[str] = []
+        try:
+            with urllib.request.urlopen(f"{base}/api/ps", timeout=3) as resp:
+                ps = json.loads(resp.read().decode("utf-8"))
+            models = [m.get("name") for m in ps.get("models", []) if m.get("name")]
+            for name in models:
+                req = urllib.request.Request(
+                    f"{base}/api/generate",
+                    data=json.dumps({"model": name, "prompt": "", "keep_alive": 0, "stream": False}).encode("utf-8"),
+                    headers={"Content-Type": "application/json"},
+                )
+                try:
+                    with urllib.request.urlopen(req, timeout=10):
+                        pass
+                    unloaded.append(name)
+                except Exception:
+                    pass
+            if unloaded:
+                deadline = time.perf_counter() + timeout_s
+                while time.perf_counter() < deadline:
+                    with urllib.request.urlopen(f"{base}/api/ps", timeout=3) as resp:
+                        if not json.loads(resp.read().decode("utf-8")).get("models"):
+                            break
+                    time.sleep(0.25)
+        except Exception:
+            pass
+        return unloaded
 
     @classmethod
     def profile_execution(

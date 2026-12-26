@@ -99,6 +99,8 @@ def main() -> None:
         out_records["jalur_a"] = prof_a
 
     if args.path in ("B", "both"):
+        if args.path == "both":
+            ResourceProfiler.unload_ollama_models(ollama_url)
         pipe_b = OllamaVLMEngine(
             model_name=args.model_b or cfg_b.get("vlm_model", "qwen3-vl:4b-instruct"),
             base_url=ollama_url,

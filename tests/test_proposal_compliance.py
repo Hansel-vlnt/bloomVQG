@@ -64,6 +64,17 @@ class TestProposalCompliance(unittest.TestCase):
         self.assertNotIn("COLOR_BGR2RGB", det_src)
         self.assertNotIn("COLOR_BGR2RGB", ocr_src)
 
+    def test_c3_biologi_kimia_uses_tentukan_not_forced_hitunglah(self) -> None:
+        from src.modular_pipeline.text_llm_generator import ModularTextLLMGenerator
+        from src.vlm_pipeline.vlm_prompts import build_vlm_prompt
+
+        pa = ModularTextLLMGenerator().build_modular_prompt("C3", "fakta", "Biologi")
+        pb = build_vlm_prompt("C3", "Kimia", use_cog_cot=False)
+        self.assertIn("'Tentukan'", pa)
+        self.assertIn("'terapkan'", pa)
+        self.assertIn("'Tentukan'", pb)
+        self.assertIn("'terapkan'", pb)
+
     def test_cr_kko_iter1_vs_final_and_kappa(self) -> None:
         batch = [
             {
