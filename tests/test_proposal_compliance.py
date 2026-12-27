@@ -160,6 +160,41 @@ class TestProposalCompliance(unittest.TestCase):
             if r["source_dataset"] not in ("sibi_kurmer", "osn_2025"):
                 self.assertTrue(r["answer"].strip(), r["id"])
 
+    def test_vlm_image_resize_caps_pixels_and_preserves_aspect(self):
+        import base64
+        import io
+        import tempfile
+        from PIL import Image
+        from src.vlm_pipeline.ollama_vlm import OllamaVLMEngine
+
+        engine = OllamaVLMEngine()
+        with tempfile.TemporaryDirectory() as tmp:
+            big_path = Path(tmp) / "big_rgba.png"
+            small_path = Path(tmp) / "small_rgb.png"
+            Image.new("RGBA", (2048, 1024), (0, 255, 0, 128)).save(big_path)
+            Image.new("RGB", (400, 300), (255, 255, 255)).save(small_path)
+
+            big_b64 = engine._encode_image_to_base64(str(big_path))
+            with Image.open(io.BytesIO(base64.b64decode(big_b64))) as out_big:
+                self.assertEqual(out_big.mode, "RGB")
+                self.assertLessEqual(out_big.size[0] * out_big.size[1], engine.MAX_IMAGE_PIXELS)
+                self.assertAlmostEqual(out_big.size[0] / out_big.size[1], 2.0, delta=0.02)
+
+            small_b64 = engine._encode_image_to_base64(str(small_path))
+            with Image.open(io.BytesIO(base64.b64decode(small_b64))) as out_small:
+                self.assertEqual(out_small.size, (400, 300))
+
+    def test_modular_prompt_guards_generic_detector_tags(self):
+        from src.modular_pipeline.text_llm_generator import ModularTextLLMGenerator
+
+        prompt = ModularTextLLMGenerator().build_modular_prompt(
+            bloom_level="C3",
+            fact_context="- Entitas visual 'kurva/bangun_kompleks' dengan label: [F, f, FF, Ff, ff].",
+            subject_domain="Biologi",
+        )
+        for tag in ("kurva/bangun_kompleks", "bangun_poligon/komponen_diagram", "persegi_panjang"):
+            self.assertIn(tag, prompt)
+
 
 if __name__ == "__main__":
     unittest.main()

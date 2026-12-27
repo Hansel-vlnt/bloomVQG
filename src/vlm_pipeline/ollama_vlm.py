@@ -3,18 +3,24 @@ Mendukung eksekusi open-loop dan integrasi closed-loop dengan umpan balik kognit
 """
 
 import os
+import io
+import math
 import time
 import base64
 import json
 import urllib.request
 import urllib.error
 from typing import Dict, Any, Optional
+from PIL import Image
 
 from .vlm_prompts import build_vlm_prompt
 from src.cognitive_control.closed_loop_engine import ClosedLoopEngine
 
 
 class OllamaVLMEngine:
+    # Sesuai Lampiran 3 & notebook Stage 3: batas anggaran piksel dinamis <= 588 token visual (32x32)
+    MAX_IMAGE_PIXELS = 588 * 32 * 32
+
     def __init__(
         self,
         model_name: str = "qwen3-vl:4b-instruct",
@@ -23,6 +29,7 @@ class OllamaVLMEngine:
         seed: int = 42,
         num_predict: int = 512,
         use_cog_cot: bool = True,
+        max_image_pixels: int = MAX_IMAGE_PIXELS,
     ):
         """Inisialisasi engine Ollama VLM lokal."""
         self.model_name = model_name
@@ -31,6 +38,7 @@ class OllamaVLMEngine:
         self.seed = seed
         self.num_predict = num_predict
         self.use_cog_cot = use_cog_cot
+        self.max_image_pixels = max_image_pixels
         self.generate_endpoint = f"{self.base_url}/api/generate"
         self.tags_endpoint = f"{self.base_url}/api/tags"
 
@@ -55,9 +63,32 @@ class OllamaVLMEngine:
             return []
 
     def _encode_image_to_base64(self, image_path: str) -> str:
-        """Membaca citra dan mengubahnya ke string Base64."""
-        with open(image_path, "rb") as img_file:
-            return base64.b64encode(img_file.read()).decode("utf-8")
+        """Membaca citra, menjaga rasio aspek dalam batas piksel dinamis RGB, lalu encode Base64."""
+        with Image.open(image_path) as img:
+            w, h = img.size
+            needs_resize = self.max_image_pixels > 0 and (w * h) > self.max_image_pixels
+            needs_rgb = img.mode != "RGB"
+            if not needs_resize and not needs_rgb:
+                with open(image_path, "rb") as img_file:
+                    return base64.b64encode(img_file.read()).decode("utf-8")
+
+            if img.mode in ("RGBA", "LA") or (img.mode == "P" and "transparency" in img.info):
+                rgba = img.convert("RGBA")
+                bg = Image.new("RGB", rgba.size, (255, 255, 255))
+                bg.paste(rgba, mask=rgba.split()[-1])
+                rgb = bg
+            else:
+                rgb = img.convert("RGB")
+
+            if needs_resize:
+                scale = math.sqrt(self.max_image_pixels / float(w * h))
+                new_w = max(1, int(w * scale))
+                new_h = max(1, int(h * scale))
+                rgb = rgb.resize((new_w, new_h), Image.Resampling.LANCZOS)
+
+            buf = io.BytesIO()
+            rgb.save(buf, format="PNG")
+            return base64.b64encode(buf.getvalue()).decode("utf-8")
 
     def generate_single_pass(
         self,
