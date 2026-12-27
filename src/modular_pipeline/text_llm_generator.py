@@ -61,7 +61,7 @@ class ModularTextLLMGenerator:
             "",
             "=== BATASAN KETAT ===",
             "- Rumuskan soal HANYA dari entitas dan fakta yang terdaftar di atas. Jangan mengarang objek baru!",
-            "- Istilah teknis detektor (seperti 'kurva/bangun_kompleks', 'bangun_poligon/komponen_diagram', 'wilayah_berwarna', 'bidang_diagram_utama', 'persegi_panjang', atau angka koordinat bbox) hanyalah penanda kotak wilayah; JANGAN salin istilah teknis tersebut ke soal siswa dan jangan menganggap setiap diagram sebagai bangun geometri jika label teks menunjukkan topik lain (mis. genetika, grafik, tabel, atau skema proses).",
+            "- Istilah teknis detektor (seperti 'bingkai_diagram', 'kurva/bangun_kompleks', 'bangun_poligon/komponen_diagram', 'wilayah_berwarna', 'bidang_diagram_utama', 'persegi_panjang', atau angka koordinat bbox) hanyalah penanda kotak wilayah; JANGAN salin istilah teknis tersebut ke soal siswa dan jangan menganggap setiap diagram sebagai bangun geometri jika label teks menunjukkan topik lain (mis. genetika, grafik, tabel, atau skema proses).",
         ]
 
         if level in ["C4", "C5"]:

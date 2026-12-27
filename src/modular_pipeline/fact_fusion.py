@@ -101,8 +101,14 @@ class FactFusionEngine:
                 else:
                     continue
                 u, v = normalized_objects[i]["id"], normalized_objects[j]["id"]
-                graph.add_edge(u, v, relation=rel, distance=round(dist, 1))
-                spatial_edges.append({"from": u, "to": v, "relation": rel, "distance": round(dist, 1)})
+                direction = self.calculate_direction(
+                    tuple(normalized_objects[i]["centroid"]),
+                    tuple(normalized_objects[j]["centroid"]),
+                )
+                graph.add_edge(u, v, relation=rel, direction=direction, distance=round(dist, 1))
+                spatial_edges.append(
+                    {"from": u, "to": v, "relation": rel, "direction": direction, "distance": round(dist, 1)}
+                )
 
         normalized_texts: List[Dict[str, Any]] = []
         for j, txt in enumerate(extracted_texts):
@@ -165,9 +171,9 @@ class FactFusionEngine:
         explicit_facts: List[str] = []
         for obj in normalized_objects:
             labels_desc = ", ".join(obj["associated_labels"]) if obj["associated_labels"] else "unknown"
+            zone = self._describe_zone(obj["centroid"])
             explicit_facts.append(
-                f"Entitas visual '{obj['label']}' (conf={obj['confidence']}) terdeteksi pada koordinat "
-                f"{obj['bbox_norm_1000']} dengan label: [{labels_desc}]."
+                f"Entitas visual '{obj['label']}' di area {zone} dengan label: [{labels_desc}]."
             )
 
         unassigned_texts = [t["text"] for t in normalized_texts if not t["target_object"]]
@@ -194,6 +200,54 @@ class FactFusionEngine:
             "explicit_facts": explicit_facts,
         }
 
+    @staticmethod
+    def _group_texts_by_rows(text_annotations: List[Dict[str, Any]], max_rows: int = 18) -> List[List[str]]:
+        """Mengelompokkan teks OCR berdasarkan baris horizontal (atas->bawah, kiri->kanan) memakai bbox [0..1000]."""
+        valid = [t for t in text_annotations if t.get("text") and t.get("bbox_norm_1000")]
+        if len(valid) < 2:
+            return []
+        ordered = sorted(valid, key=lambda t: (t["centroid"][1], t["bbox_norm_1000"][0]))
+        rows: List[List[Dict[str, Any]]] = []
+        for item in ordered:
+            cy = item["centroid"][1]
+            ih = max(12, item["bbox_norm_1000"][3] - item["bbox_norm_1000"][1])
+            placed = False
+            for row in rows:
+                row_cy = sum(r["centroid"][1] for r in row) / len(row)
+                row_h = sum(max(12, r["bbox_norm_1000"][3] - r["bbox_norm_1000"][1]) for r in row) / len(row)
+                tol = max(18.0, 0.65 * min(ih, row_h))
+                if abs(cy - row_cy) <= tol:
+                    row.append(item)
+                    placed = True
+                    break
+            if not placed:
+                rows.append([item])
+
+        rows.sort(key=lambda row: sum(r["centroid"][1] for r in row) / len(row))
+        formatted: List[List[str]] = []
+        for row in rows[:max_rows]:
+            row.sort(key=lambda r: r["bbox_norm_1000"][0])
+            formatted.append([r["text"] for r in row])
+        return formatted
+
+    @staticmethod
+    def _describe_zone(centroid: List[int]) -> str:
+        """Memetakan centroid ternormalisasi [0..1000] ke zona posisi ringkas agar koordinat mentah tidak bocor ke soal."""
+        cx, cy = centroid[0], centroid[1]
+        col = "kiri" if cx < 333 else ("kanan" if cx > 666 else "tengah")
+        row = "atas" if cy < 333 else ("bawah" if cy > 666 else "tengah")
+        return "tengah" if (col == "tengah" and row == "tengah") else f"{col} {row}"
+
+    @staticmethod
+    def _format_entity_tag(obj: Dict[str, Any]) -> str:
+        """Ringkasan label singkat entitas visual untuk relasi graf spasial."""
+        lbl = obj.get("label", "entitas")
+        assoc = obj.get("associated_labels") or []
+        if assoc:
+            head = ", ".join(a.split(" (")[0] for a in assoc[:2])
+            return f"{lbl} [{head}]"
+        return f"{lbl} ({FactFusionEngine._describe_zone(obj.get('centroid', [500, 500]))})"
+
     def to_prompt_context(self, fusion_output: Dict[str, Any]) -> str:
         """Mengonversi hasil fusi fakta visual ke string terstruktur untuk prompt LLM."""
         lines = [
@@ -204,6 +258,42 @@ class FactFusionEngine:
         ]
         for fact in fusion_output["explicit_facts"]:
             lines.append(f"- {fact}")
+
+        # Tata letak baris ringkas (hanya untuk tabel/matriks/rangkaian 2..10 baris agar tidak menduplikasi teks panjang)
+        text_ann = fusion_output.get("text_annotations", [])
+        if 2 <= len(text_ann) <= 24:
+            text_rows = self._group_texts_by_rows(text_ann, max_rows=10)
+            if 2 <= len(text_rows) <= 10 and any(len(r) >= 2 for r in text_rows):
+                lines.append("Tata Letak Baris Label:")
+                for r_idx, row_vals in enumerate(text_rows, 1):
+                    lines.append(f"- Baris {r_idx}: {' | '.join(row_vals)}")
+
+        # Relasi spasial antar-objek dari graf shapely + networkx (khusus YOLO atau entitas berlabel agar bebas noise)
+        entities_by_id = {o["id"]: o for o in fusion_output.get("visual_entities", [])}
+        edge_lines: List[str] = []
+        for edge in fusion_output.get("spatial_edges", []):
+            u_obj = entities_by_id.get(edge.get("from"))
+            v_obj = entities_by_id.get(edge.get("to"))
+            if not u_obj or not v_obj:
+                continue
+            if u_obj.get("label") == "bingkai_diagram" or v_obj.get("label") == "bingkai_diagram":
+                continue
+            u_meaningful = (u_obj.get("source") == "yolo") or bool(u_obj.get("associated_labels"))
+            v_meaningful = (v_obj.get("source") == "yolo") or bool(v_obj.get("associated_labels"))
+            if not (u_meaningful and v_meaningful):
+                continue
+            rel = edge.get("relation", "berdekatan")
+            direction = edge.get("direction")
+            dir_str = f" ({direction})" if direction else ""
+            edge_lines.append(
+                f"- {self._format_entity_tag(u_obj)} {rel}{dir_str} dengan {self._format_entity_tag(v_obj)}."
+            )
+            if len(edge_lines) >= 6:
+                break
+        if edge_lines:
+            lines.append("Relasi Spasial Antar-Entitas (Graf):")
+            lines.extend(edge_lines)
+
         lines.append(
             "Catatan: Atribut 'unknown' berarti tidak terbaca/kepercayaan rendah. "
             "Jangan mengarang angka, label, atau elemen visual yang tidak tercantum di atas."

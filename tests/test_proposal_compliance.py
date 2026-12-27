@@ -216,6 +216,71 @@ class TestProposalCompliance(unittest.TestCase):
         self.assertIs(sc["B_tuned_open"].get("use_cog_cot"), False)
         self.assertIs(sc["B_tuned_closed"].get("use_cog_cot"), False)
 
+    def test_ocr_merge_multiline_phrases_preserves_tables(self):
+        from src.modular_pipeline.ocr_extractor import merge_multiline_phrases
+
+        items = [
+            {"bbox": [10, 10, 110, 30], "text": "retikulum", "confidence": 0.95, "uncertain": False},
+            {"bbox": [12, 34, 120, 54], "text": "endoplasma", "confidence": 0.93, "uncertain": False},
+            {"bbox": [14, 58, 70, 78], "text": "kasar", "confidence": 0.91, "uncertain": False},
+            {"bbox": [200, 10, 230, 30], "text": "Ar", "confidence": 0.98, "uncertain": False},
+            {"bbox": [200, 35, 240, 55], "text": "CH4", "confidence": 0.98, "uncertain": False},
+            {"bbox": [300, 10, 380, 30], "text": "0.35 mol", "confidence": 0.97, "uncertain": False},
+            {"bbox": [300, 35, 380, 55], "text": "0.90 mol", "confidence": 0.97, "uncertain": False},
+        ]
+        merged = merge_multiline_phrases(items)
+        texts = [m["text"] for m in merged]
+        self.assertIn("retikulum endoplasma kasar", texts)
+        self.assertIn("Ar", texts)
+        self.assertIn("CH4", texts)
+        self.assertIn("0.35 mol", texts)
+        self.assertIn("0.90 mol", texts)
+
+    def test_fact_fusion_emits_spatial_rows_and_graph_edges(self):
+        from src.modular_pipeline.fact_fusion import FactFusionEngine
+
+        ff = FactFusionEngine()
+        fused = ff.fuse(
+            image_width=1000,
+            image_height=1000,
+            detected_objects=[
+                {"bbox": [100, 200, 250, 350], "label": "resistor", "confidence": 0.9, "source": "yolo"},
+                {"bbox": [280, 200, 430, 350], "label": "resistor", "confidence": 0.88, "source": "yolo"},
+            ],
+            extracted_texts=[
+                {"bbox": [120, 150, 180, 185], "text": "4R", "confidence": 0.95, "uncertain": False},
+                {"bbox": [310, 150, 370, 185], "text": "3R", "confidence": 0.95, "uncertain": False},
+                {"bbox": [120, 450, 180, 485], "text": "P", "confidence": 0.95, "uncertain": False},
+                {"bbox": [310, 450, 370, 485], "text": "Q", "confidence": 0.95, "uncertain": False},
+            ],
+            domain="Fisika",
+        )
+        ctx = ff.to_prompt_context(fused)
+        self.assertIn("Tata Letak Baris Label:", ctx)
+        self.assertIn("Baris 1: 4R | 3R", ctx)
+        self.assertIn("Baris 2: P | Q", ctx)
+        self.assertIn("Relasi Spasial Antar-Entitas (Graf):", ctx)
+        self.assertIn("berdekatan", ctx)
+
+    def test_object_detector_hue_naming_and_frame_neutralization(self):
+        import tempfile
+        import cv2
+        import numpy as np
+        from src.modular_pipeline.object_detector import DiagramObjectDetector
+
+        self.assertEqual(DiagramObjectDetector._hue_to_color_name(60), "hijau")
+        self.assertEqual(DiagramObjectDetector._hue_to_color_name(110), "biru")
+        self.assertEqual(DiagramObjectDetector._hue_to_color_name(2), "merah")
+
+        det = DiagramObjectDetector(yolo_model_path=None)
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp) / "framed.png"
+            canvas = np.full((400, 400, 3), 255, dtype=np.uint8)
+            cv2.rectangle(canvas, (10, 10), (390, 390), (0, 0, 0), 3)
+            cv2.imwrite(str(p), canvas)
+            objs = det.detect_entities(str(p), subject_domain="Kimia")
+            self.assertTrue(any(o["label"] == "bingkai_diagram" for o in objs))
+
 
 if __name__ == "__main__":
     unittest.main()

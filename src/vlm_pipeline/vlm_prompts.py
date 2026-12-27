@@ -40,6 +40,7 @@ def build_vlm_prompt(
         "",
         "=== BATASAN KETAT (NEGATIVE CONSTRAINTS) ===",
         "- Pertanyaan HARUS berakar kuat pada konten visual gambar (wajib bergantung pada gambar, jangan menanyakan teori lepas yang bisa dijawab tanpa melihat gambar).",
+        "- Jangan mengarang subjek, angka, satuan, atau konteks tambahan (misalnya 'jumlah siswa') yang tidak tertera pada gambar.",
     ]
 
     if level in ["C4", "C5"]:

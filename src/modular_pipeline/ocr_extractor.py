@@ -26,6 +26,80 @@ def clean_ocr_text(text: str) -> str:
     return UNIT_SEPARATION_RE.sub(" ", normalized).strip()
 
 
+def _is_mergeable_phrase_token(text: str) -> bool:
+    """True hanya untuk fragmen kata/frasa teks (bukan angka, rumus, atau simbol sel tunggal)."""
+    t = text.strip()
+    if len(t) <= 3:
+        return False
+    if t[0].isdigit() or any(ch in t for ch in ("=", ":", "|", "/", "<", ">")):
+        return False
+    return any(ch.isalpha() for ch in t)
+
+
+def merge_multiline_phrases(ocr_items: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Menggabungkan kotak OCR multi-baris yang rapat vertikal pada kolom sama menjadi frasa utuh."""
+    if len(ocr_items) <= 1:
+        return ocr_items
+
+    ordered = sorted(ocr_items, key=lambda it: (it["bbox"][1], it["bbox"][0]))
+    merged: List[Dict[str, Any]] = []
+    line_counts: List[int] = []
+
+    for item in ordered:
+        bx1, by1, bx2, by2 = item["bbox"]
+        bh = max(1, by2 - by1)
+        bw = max(1, bx2 - bx1)
+        bcx = 0.5 * (bx1 + bx2)
+
+        best_idx = -1
+        best_gap = float("inf")
+        if _is_mergeable_phrase_token(item["text"]):
+            for idx, prev in enumerate(merged):
+                if line_counts[idx] >= 4:
+                    continue
+                if not _is_mergeable_phrase_token(prev["text"]):
+                    continue
+                px1, py1, px2, py2 = prev["bbox"]
+                ph = max(1, (py2 - py1) / float(line_counts[idx]))
+                pw = max(1, px2 - px1)
+                pcx = 0.5 * (px1 + px2)
+
+                v_gap = by1 - py2
+                if v_gap < -0.25 * min(ph, bh) or v_gap > 0.55 * min(ph, bh):
+                    continue
+                h_ratio = bh / max(1.0, ph)
+                if not (0.65 <= h_ratio <= 1.55):
+                    continue
+
+                h_overlap = min(px2, bx2) - max(px1, bx1)
+                aligned = (
+                    h_overlap >= 0.30 * min(pw, bw)
+                    or abs(bx1 - px1) <= 0.60 * min(ph, bh)
+                    or abs(bcx - pcx) <= 0.45 * max(pw, bw)
+                )
+                if aligned and v_gap < best_gap:
+                    best_gap = v_gap
+                    best_idx = idx
+
+        if best_idx >= 0:
+            prev = merged[best_idx]
+            px1, py1, px2, py2 = prev["bbox"]
+            n_prev = line_counts[best_idx]
+            new_conf = round((prev["confidence"] * n_prev + item["confidence"]) / (n_prev + 1), 3)
+            merged[best_idx] = {
+                "bbox": [min(px1, bx1), min(py1, by1), max(px2, bx2), max(py2, by2)],
+                "text": f"{prev['text']} {item['text']}".strip(),
+                "confidence": new_conf,
+                "uncertain": bool(prev["uncertain"] or item["uncertain"]),
+            }
+            line_counts[best_idx] = n_prev + 1
+        else:
+            merged.append(dict(item))
+            line_counts.append(1)
+
+    return merged
+
+
 class DiagramOCRExtractor:
     """Ekstraktor teks diagram berbasis RapidOCR ONNX pada CPU."""
 
@@ -34,10 +108,12 @@ class DiagramOCRExtractor:
         upscale_factor: float = 2.0,
         border_px: int = 20,
         conf_threshold: float = 0.45,
+        max_upscaled_side: int = 1600,
     ):
         self.upscale_factor = upscale_factor
         self.border_px = border_px
         self.conf_threshold = conf_threshold
+        self.max_upscaled_side = max_upscaled_side
         self.reader = None
         self._init_reader()
 
@@ -62,13 +138,18 @@ class DiagramOCRExtractor:
             raise ValueError(f"Gagal membaca citra dengan OpenCV: {image_path}")
 
         orig_h, orig_w = img_bgr.shape[:2]
-        # RapidOCR mengharapkan input numpy ndarray dalam format BGR (OpenCV)
-        if self.upscale_factor > 1.0:
+        # RapidOCR mengharapkan input numpy ndarray dalam format BGR (OpenCV).
+        # Citra kecil/sedang di-upscale 2x bicubic (Lampiran 3); citra besar dibatasi max_upscaled_side agar efisien di CPU.
+        eff_scale = self.upscale_factor
+        if self.max_upscaled_side > 0 and max(orig_w, orig_h) > 0:
+            eff_scale = max(1.0, min(eff_scale, self.max_upscaled_side / float(max(orig_w, orig_h))))
+
+        if eff_scale > 1.0:
             img_proc = cv2.resize(
                 img_bgr,
                 None,
-                fx=self.upscale_factor,
-                fy=self.upscale_factor,
+                fx=eff_scale,
+                fy=eff_scale,
                 interpolation=cv2.INTER_CUBIC,
             )
         else:
@@ -90,7 +171,7 @@ class DiagramOCRExtractor:
             return []
 
         results: List[Dict[str, Any]] = []
-        scale = max(1e-6, self.upscale_factor)
+        scale = max(1e-6, eff_scale)
         for item in raw_ocr:
             bbox_poly, text_val, conf = item
             text_clean = clean_ocr_text(text_val)
@@ -111,4 +192,4 @@ class DiagramOCRExtractor:
                     "uncertain": conf_f < self.conf_threshold,
                 }
             )
-        return results
+        return merge_multiline_phrases(results)

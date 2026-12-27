@@ -75,7 +75,24 @@ class DiagramObjectDetector:
         return masked
 
     @staticmethod
-    def _segment_color_regions(img_bgr: np.ndarray, max_side: int = 400) -> List[Dict[str, Any]]:
+    def _hue_to_color_name(hue: float) -> str:
+        """Memetakan nilai Hue OpenCV [0..179] ke nama warna dasar Bahasa Indonesia."""
+        if hue < 10 or hue >= 165:
+            return "merah"
+        if hue < 22:
+            return "oranye"
+        if hue < 36:
+            return "kuning"
+        if hue < 85:
+            return "hijau"
+        if hue < 130:
+            return "biru"
+        return "ungu"
+
+    @staticmethod
+    def _segment_color_regions(
+        img_bgr: np.ndarray, max_side: int = 400, include_color_name: bool = True
+    ) -> List[Dict[str, Any]]:
         """Segmentasi blok warna datar pada salinan citra bersisi maks. 400 piksel (mis. Biologi)."""
         h, w = img_bgr.shape[:2]
         scale = min(1.0, max_side / float(max(h, w)))
@@ -99,12 +116,19 @@ class DiagramObjectDetector:
             if area < min_area:
                 continue
             sx, sy, sbw, sbh = cv2.boundingRect(cnt)
+            roi_mask = color_mask[sy : sy + sbh, sx : sx + sbw]
+            roi_hue = hsv[sy : sy + sbh, sx : sx + sbw, 0][roi_mask > 0]
+            color_tag = (
+                f"wilayah_berwarna ({DiagramObjectDetector._hue_to_color_name(float(np.median(roi_hue)))})"
+                if (include_color_name and roi_hue.size > 0)
+                else "wilayah_berwarna"
+            )
             x1, y1 = int(round(sx / scale)), int(round(sy / scale))
             x2, y2 = int(round((sx + sbw) / scale)), int(round((sy + sbh) / scale))
             regions.append(
                 {
                     "bbox": [x1, y1, min(w, x2), min(h, y2)],
-                    "label": "wilayah_berwarna",
+                    "label": color_tag,
                     "confidence": 0.7,
                     "source": "color_region",
                     "area": float(area / (scale * scale)),
@@ -155,7 +179,13 @@ class DiagramObjectDetector:
                         }
                     )
             if boxes_out:
-                return boxes_out
+                # Gate presisi rangkaian Fisika (kalibrasi pada val): cegah false trigger tunggal berkeyakinan rendah
+                max_conf = max(b["confidence"] for b in boxes_out)
+                is_valid_circuit = (len(boxes_out) >= 2 and max_conf >= 0.62) or (
+                    len(boxes_out) == 1 and max_conf >= 0.75
+                )
+                if is_valid_circuit:
+                    return boxes_out
 
         # Cabang OpenCV (grayscale -> blur -> text-masking -> threshold adaptif -> kontur)
         gray = cv2.cvtColor(img_bgr, cv2.COLOR_BGR2GRAY)
@@ -178,7 +208,11 @@ class DiagramObjectDetector:
             approx = cv2.approxPolyDP(cnt, 0.04 * peri, True)
             num_vertices = len(approx)
 
-            if num_vertices == 2:
+            # Kontur pembungkus penuh (>=80% kanvas) pada non-Matematika adalah bingkai tabel/grafik, bukan bangun geometri tunggal
+            is_math = "matematika" in (subject_domain or "").lower() or "math" in (subject_domain or "").lower()
+            if (not is_math) and (bw >= 0.85 * orig_w and bh >= 0.85 * orig_h):
+                shape_label = "bingkai_diagram"
+            elif num_vertices == 2:
                 shape_label = "garis/panah (line)"
             elif num_vertices == 3:
                 shape_label = "segitiga (triangle)"
@@ -201,9 +235,12 @@ class DiagramObjectDetector:
                 }
             )
 
-        # Gabungkan wilayah berwarna datar (maks. 400 px) untuk diagram warna seperti Biologi/Kimia
+        # Gabungkan wilayah berwarna datar (maks. 400 px); nama warna dominan hanya untuk citra minim teks agar tidak mengalihkan grafik berlabel
         if "biologi" in (subject_domain or "").lower() or "kimia" in (subject_domain or "").lower() or not detected_objects:
-            detected_objects.extend(self._segment_color_regions(img_bgr, max_side=400))
+            sparse_text = len(text_boxes or []) <= 4
+            detected_objects.extend(
+                self._segment_color_regions(img_bgr, max_side=400, include_color_name=sparse_text)
+            )
 
         detected_objects.sort(key=lambda o: o.get("area", 0.0), reverse=True)
         detected_objects = detected_objects[:20]
