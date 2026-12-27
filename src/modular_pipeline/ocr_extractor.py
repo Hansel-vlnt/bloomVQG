@@ -15,11 +15,14 @@ import numpy as np
 UNIT_SEPARATION_RE = re.compile(
     r"(?<=\d)(?=(?:cm|mm|km|dm|mg|kg|mL|L|Hz|kHz|MHz|kJ|J|kW|W|mV|kV|V|mA|A|ohm|mol|atm|Pa|kPa|N|m|s|g|K)\b)"
 )
+# Sesuai Lampiran 3 ("kamus Latin"): saring glif CJK/Kana/Hangul nyasar hasil salah baca garis/simbol RapidOCR
+NON_LATIN_CJK_RE = re.compile(r"[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\uac00-\ud7af]+")
 
 
 def clean_ocr_text(text: str) -> str:
-    """Rapikan spasi dan pisahkan angka dengan satuan umum tanpa mengubah nilai numerik."""
-    normalized = " ".join(str(text).split())
+    """Rapikan spasi, saring noise CJK non-Latin, dan pisahkan angka dengan satuan umum."""
+    cleaned = NON_LATIN_CJK_RE.sub(" ", str(text))
+    normalized = " ".join(cleaned.split())
     return UNIT_SEPARATION_RE.sub(" ", normalized).strip()
 
 

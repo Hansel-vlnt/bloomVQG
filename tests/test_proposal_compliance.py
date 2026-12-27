@@ -195,6 +195,27 @@ class TestProposalCompliance(unittest.TestCase):
         for tag in ("kurva/bangun_kompleks", "bangun_poligon/komponen_diagram", "persegi_panjang"):
             self.assertIn(tag, prompt)
 
+    def test_ocr_clean_strips_cjk_keeps_latin_and_science_symbols(self):
+        from src.modular_pipeline.ocr_extractor import clean_ocr_text
+
+        self.assertEqual(clean_ocr_text("772 所 20cm α±β Ω"), "772 20 cm α±β Ω")
+        self.assertEqual(clean_ocr_text("二中"), "")
+        self.assertEqual(clean_ocr_text("H₂O 40mL"), "H₂O 40 mL")
+
+    def test_benchmark_scenarios_align_b_tuned_cog_cot_with_stage3(self):
+        import importlib.util
+
+        spec_mod = importlib.util.spec_from_file_location(
+            "run_comparative_benchmark", ROOT_DIR / "scripts" / "run_comparative_benchmark.py"
+        )
+        mod = importlib.util.module_from_spec(spec_mod)
+        spec_mod.loader.exec_module(mod)
+        sc = {s["name"]: s for s in mod.build_scenarios("a-base", "a-tuned", "b-base", "b-tuned")}
+        self.assertIsNone(sc["B_base_open"].get("use_cog_cot"))
+        self.assertIsNone(sc["B_base_closed"].get("use_cog_cot"))
+        self.assertIs(sc["B_tuned_open"].get("use_cog_cot"), False)
+        self.assertIs(sc["B_tuned_closed"].get("use_cog_cot"), False)
+
 
 if __name__ == "__main__":
     unittest.main()

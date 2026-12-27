@@ -64,9 +64,10 @@ def build_scenarios(
             {"name": "A_tuned_closed", "path": "A", "model": model_a_tuned, "closed_loop": True},
         ])
     if model_b_tuned:
+        # Stage 3 QLoRA dilatih jujur tanpa CoT sintetis (use_cog_cot=False); selaraskan prompt inferensi B_tuned
         specs.extend([
-            {"name": "B_tuned_open", "path": "B", "model": model_b_tuned, "closed_loop": False},
-            {"name": "B_tuned_closed", "path": "B", "model": model_b_tuned, "closed_loop": True},
+            {"name": "B_tuned_open", "path": "B", "model": model_b_tuned, "closed_loop": False, "use_cog_cot": False},
+            {"name": "B_tuned_closed", "path": "B", "model": model_b_tuned, "closed_loop": True, "use_cog_cot": False},
         ])
     return specs
 
@@ -110,13 +111,18 @@ def run_scenario(
         )
         temp = float(cfg_a.get("temperature", 0.2))
     else:
+        use_cog_cot = (
+            bool(cfg_b.get("use_cog_cot", True))
+            if spec.get("use_cog_cot") is None
+            else bool(spec["use_cog_cot"])
+        )
         engine = OllamaVLMEngine(
             model_name=spec["model"],
             base_url=ollama_url,
             top_p=float(cfg_b.get("top_p", 0.9)),
             seed=int(cfg_b.get("seed", 42)),
             num_predict=int(cfg_b.get("num_predict", 512)),
-            use_cog_cot=bool(cfg_b.get("use_cog_cot", True)),
+            use_cog_cot=use_cog_cot,
         )
         temp = float(cfg_b.get("temperature", 0.2))
 
@@ -212,6 +218,7 @@ def run_scenario(
         "path": spec["path"],
         "model": spec["model"],
         "closed_loop": spec["closed_loop"],
+        **({"use_cog_cot": use_cog_cot} if spec["path"] == "B" else {}),
         "n_cases": len(cases),
         "repeats": repeats,
         "cold_start_seconds": cold_start_s,
