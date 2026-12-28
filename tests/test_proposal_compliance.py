@@ -281,6 +281,35 @@ class TestProposalCompliance(unittest.TestCase):
             objs = det.detect_entities(str(p), subject_domain="Kimia")
             self.assertTrue(any(o["label"] == "bingkai_diagram" for o in objs))
 
+    def test_notebooks_qlora_hardening_settings(self):
+        for nb_name in ("notebooks/02_train_qlora_qwen3_4b.ipynb", "notebooks/03_train_qlora_qwen3_vl_4b.ipynb"):
+            src = (ROOT_DIR / nb_name).read_text(encoding="utf-8")
+            for kw in ("paged_adamw_8bit", "use_reentrant", "greater_is_better", "use_cache = False"):
+                self.assertIn(kw, src, f"{kw} missing in {nb_name}")
+        nb03_src = (ROOT_DIR / "notebooks/03_train_qlora_qwen3_vl_4b.ipynb").read_text(encoding="utf-8")
+        self.assertIn("ASST_MARKER", nb03_src)
+
+    def test_export_lora_to_ollama_modelfiles(self):
+        import importlib.util
+        import tempfile
+
+        spec_mod = importlib.util.spec_from_file_location(
+            "export_lora_to_ollama", ROOT_DIR / "scripts" / "export_lora_to_ollama.py"
+        )
+        mod = importlib.util.module_from_spec(spec_mod)
+        spec_mod.loader.exec_module(mod)
+        with tempfile.TemporaryDirectory() as tmp:
+            g1 = Path(tmp) / "m.gguf"
+            g2 = Path(tmp) / "mmproj.gguf"
+            g1.write_bytes(b"gguf")
+            g2.write_bytes(b"mmproj")
+            mf_a = mod.build_modelfile("A", g1, None)
+            self.assertIn("PARAMETER stop <|im_end|>", mf_a)
+            mf_b = mod.build_modelfile("B", g1, g2)
+            self.assertIn("RENDERER qwen3-vl-instruct", mf_b)
+            self.assertIn("PARSER qwen3-vl-instruct", mf_b)
+            self.assertEqual(mf_b.count("FROM "), 2)
+
 
 if __name__ == "__main__":
     unittest.main()
