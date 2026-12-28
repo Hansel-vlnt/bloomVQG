@@ -115,6 +115,7 @@ def main() -> None:
     ap = argparse.ArgumentParser(description="Merge LoRA FP16 lokal -> GGUF Q4_K_M -> Ollama create.")
     ap.add_argument("--track", choices=["A", "B"], required=True)
     ap.add_argument("--adapter-dir", required=True, help="Direktori LoRA adapter hasil pelatihan Colab.")
+    ap.add_argument("--base-model", default="", help="Override HF repo ID atau folder lokal bobot dasar FP16.")
     ap.add_argument("--work-dir", default="", help="Folder kerja sementara (default: models/export_<track>).")
     ap.add_argument("--ollama-name", default="", help="Nama tag model Ollama tujuan.")
     ap.add_argument("--quant", default="Q4_K_M", help="Tipe kuantisasi llama-quantize (default: Q4_K_M).")
@@ -128,7 +129,7 @@ def main() -> None:
         raise FileNotFoundError(f"llama-quantize.exe belum ada di {QUANT_EXE}")
 
     cfg = TRACK_DEFAULTS[args.track]
-    base_id = cfg["base_model"]
+    base_id = args.base_model or cfg["base_model"]
     ollama_name = args.ollama_name or cfg["ollama_name"]
     adapter_dir = Path(args.adapter_dir).resolve()
     if not (adapter_dir / "adapter_config.json").exists():
