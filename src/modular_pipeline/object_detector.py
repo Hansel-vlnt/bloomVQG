@@ -11,6 +11,8 @@ from typing import Any, Dict, List, Optional, Tuple
 import cv2
 import numpy as np
 
+from src.modular_pipeline.ocr_extractor import load_bgr_image
+
 
 def letterbox_padding(
     img_bgr: np.ndarray, size: int = 640, fill: Tuple[int, int, int] = (255, 255, 255)
@@ -147,9 +149,7 @@ class DiagramObjectDetector:
         if not os.path.exists(image_path):
             raise FileNotFoundError(f"File citra tidak ditemukan: {image_path}")
 
-        img_bgr = cv2.imread(image_path)
-        if img_bgr is None:
-            raise ValueError(f"Gagal membaca citra dengan OpenCV: {image_path}")
+        img_bgr = load_bgr_image(image_path)
         orig_h, orig_w = img_bgr.shape[:2]
 
         # YOLO hanya diaktifkan jika mata pelajaran Fisika dan bobot tersedia

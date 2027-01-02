@@ -310,6 +310,42 @@ class TestProposalCompliance(unittest.TestCase):
             self.assertIn("PARSER qwen3-vl-instruct", mf_b)
             self.assertEqual(mf_b.count("FROM "), 2)
 
+    def test_load_bgr_image_composites_transparent_rgba_to_white(self):
+        import tempfile
+        import cv2
+        import numpy as np
+        from src.modular_pipeline.ocr_extractor import load_bgr_image
+
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp) / "transparent.png"
+            bgra = np.zeros((40, 40, 4), dtype=np.uint8)  # transparan penuh (alpha=0)
+            bgra[10:20, 10:20] = [0, 0, 0, 255]  # piksel hitam solid
+            cv2.imwrite(str(p), bgra)
+
+            bgr = load_bgr_image(str(p))
+            self.assertEqual(bgr.shape, (40, 40, 3))
+            self.assertTrue((bgr[0, 0] == [255, 255, 255]).all())
+            self.assertTrue((bgr[15, 15] == [0, 0, 0]).all())
+
+    def test_c5_prompts_guide_indonesian_science_style_and_keep_no_answer_needle(self):
+        from src.modular_pipeline.text_llm_generator import ModularTextLLMGenerator
+        from src.vlm_pipeline.vlm_prompts import build_vlm_prompt
+
+        needle = "\n\nKunci Jawaban Singkat:\n[Tuliskan poin jawaban benar di sini]"
+        for lv in ("C1", "C2", "C3", "C4", "C5"):
+            pa = ModularTextLLMGenerator().build_modular_prompt(lv, "fakta", "Fisika")
+            pb = build_vlm_prompt(lv, "Fisika", use_cog_cot=False)
+            self.assertIn(needle, pa)
+            self.assertIn(needle, pb)
+            self.assertIn("tanpa mengarang" if lv == "C3" else "hindari diksi kaku", pa.lower())
+            self.assertIn("tanpa mengarang" if lv == "C3" else "hindari diksi kaku", pb.lower())
+        pa5 = ModularTextLLMGenerator().build_modular_prompt("C5", "fakta", "Kimia")
+        pb5 = build_vlm_prompt("C5", "Kimia", use_cog_cot=False)
+        self.assertIn("Gaya Soal Sains Indonesia", pa5)
+        self.assertIn("Gaya Soal Sains Indonesia", pb5)
+        self.assertNotIn("'ujilah keabsahan'", pa5)
+        self.assertNotIn("'ujilah keabsahan'", pb5)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -70,17 +70,18 @@ KKO_REGISTRY: Dict[str, Dict[str, Any]] = {
         "nama": "Mengevaluasi (Evaluating)",
         "ranah": "HOTS",
         "allowed_verbs": [
-            "evaluasilah", "nilailah", "kritiklah", "buktikan",
-            "ujilah keabsahan", "deteksilah kesalahan"
+            "evaluasilah", "nilailah", "buktikan", "deteksilah kesalahan",
+            "periksalah", "kritiklah", "ujilah keabsahan"
         ],
         "banned_pseudo": [
             "evaluasilah nama", "evaluasilah sebutkan"
         ],
         "deskripsi_kognitif": (
-            "Menilai validitas, kesesuaian prosedur ilmiah, atau kebenaran hipotesis terhadap "
-            "konfigurasi visual diagram disertai argumen kritis dan koreksi."
+            "Menilai tepat atau kelirunya suatu kesimpulan, rancangan alat/percobaan, "
+            "pembacaan grafik, atau langkah pembuktian berdasarkan bukti pada gambar, "
+            "disertai alasan sains/matematika yang singkat dan perbaikan bila salah."
         ),
-        "contoh_stem": "Evaluasilah apakah rangkaian alat ukur pada gambar sudah tepat untuk mengukur tegangan jepit!"
+        "contoh_stem": "Evaluasilah apakah rangkaian alat ukur pada gambar sudah tepat untuk mengukur tegangan jepit, lalu jelaskan alasannya!"
     }
 }
 

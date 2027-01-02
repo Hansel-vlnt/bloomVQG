@@ -60,18 +60,33 @@ class ModularTextLLMGenerator:
             f"INSTRUKSI WAJIB: Kalimat pertanyaan HARUS DIAWALI persis dengan kata '{primary_kko}' atau salah satu dari: {kko_samples}.",
             "",
             "=== BATASAN KETAT ===",
-            "- Rumuskan soal HANYA dari entitas dan fakta yang terdaftar di atas. Jangan mengarang objek baru!",
+            "- Rumuskan soal HANYA dari entitas dan fakta yang terdaftar di atas. Jangan mengarang objek, penanda ('nomor 1'/'panah'), atau angka nilai yang tidak tertera di atas!",
+            "- Gunakan bahasa soal IPA/Matematika sekolah Indonesia (SMP/SMA) yang lugas, singkat, dan komunikatif; hindari diksi kaku/non-sains seperti 'keabsahan', 'validitas', 'argumen kritis', atau 'konfigurasi'.",
             "- Istilah teknis detektor (seperti 'bingkai_diagram', 'kurva/bangun_kompleks', 'bangun_poligon/komponen_diagram', 'wilayah_berwarna', 'bidang_diagram_utama', 'persegi_panjang', atau angka koordinat bbox) hanyalah penanda kotak wilayah; JANGAN salin istilah teknis tersebut ke soal siswa dan jangan menganggap setiap diagram sebagai bangun geometri jika label teks menunjukkan topik lain (mis. genetika, grafik, tabel, atau skema proses).",
         ]
 
-        if level in ["C4", "C5"]:
+        if level == "C1":
             prompt_lines.append(
-                f"- DILARANG Pseudo-HOTS: Jangan gunakan '{primary_kko}' hanya untuk menanyakan nama objek (C1). "
-                f"Tuntut siswa mengurai hubungan sebab-akibat, perbandingan, atau pembuktian kriteria ilmiah."
+                "- Fokus C1: tanyakan langsung pengenalan atau penyebutan nama bagian/label nyata yang terdaftar di atas."
             )
-        elif level == "C1":
+        elif level == "C2":
             prompt_lines.append(
-                "- Cukup tanyakan pengenalan atau penyebutan nama elemen visual secara langsung."
+                "- Fokus C2: tanyakan fungsi bagian, arti simbol, tren grafik, atau fenomena sains berdasarkan fakta di atas."
+            )
+        elif level == "C3":
+            prompt_lines.append(
+                "- Fokus C3: jika terdapat angka besaran, terapkan rumus pada data tersebut; jika tanpa angka, tanyakan penerapan rumus/konsep secara simbolik atau kualitatif tanpa mengarang angka."
+            )
+        elif level == "C4":
+            prompt_lines.append(
+                f"- Fokus C4 (DILARANG Pseudo-HOTS): jangan gunakan '{primary_kko}' hanya untuk menanyakan nama objek (C1). "
+                "Tuntut perbandingan dua elemen/kondisi nyata atau hubungan sebab-akibat jika salah satu komponen berubah."
+            )
+        elif level == "C5":
+            prompt_lines.append(
+                f"- Fokus C5 (Gaya Soal Sains Indonesia, DILARANG Pseudo-HOTS): jangan gunakan '{primary_kko}' hanya untuk menanyakan nama objek (C1). "
+                "Minta siswa menilai tepat atau kelirunya suatu pernyataan, rancangan percobaan, pembacaan grafik, atau pembuktian berdasarkan fakta visual di atas "
+                "(mis. 'Evaluasilah apakah...', 'Nilailah ketepatan...', 'Buktikan apakah...'), tanpa memakai kata 'keabsahan' atau kalimat debat abstrak."
             )
 
         if feedback_critique:

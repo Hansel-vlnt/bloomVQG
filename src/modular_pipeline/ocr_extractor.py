@@ -19,6 +19,22 @@ UNIT_SEPARATION_RE = re.compile(
 NON_LATIN_CJK_RE = re.compile(r"[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\uac00-\ud7af]+")
 
 
+def load_bgr_image(image_path: str) -> np.ndarray:
+    """Membaca citra ke BGR uint8; PNG transparan (RGBA/BGRA) dikomposit di atas latar putih."""
+    raw = cv2.imread(image_path, cv2.IMREAD_UNCHANGED)
+    if raw is None:
+        raise ValueError(f"Gagal membaca citra dengan OpenCV: {image_path}")
+    if raw.dtype == np.uint16:
+        raw = (raw >> 8).astype(np.uint8)
+    if raw.ndim == 2:
+        return cv2.cvtColor(raw, cv2.COLOR_GRAY2BGR)
+    if raw.ndim == 3 and raw.shape[2] == 4:
+        alpha = raw[:, :, 3:4].astype(np.float32) / 255.0
+        bgr = raw[:, :, :3].astype(np.float32)
+        return np.clip(bgr * alpha + 255.0 * (1.0 - alpha), 0, 255).astype(np.uint8)
+    return raw[:, :, :3]
+
+
 def clean_ocr_text(text: str) -> str:
     """Rapikan spasi, saring noise CJK non-Latin, dan pisahkan angka dengan satuan umum."""
     cleaned = NON_LATIN_CJK_RE.sub(" ", str(text))
@@ -133,9 +149,7 @@ class DiagramOCRExtractor:
         if self.reader is None:
             return []
 
-        img_bgr = cv2.imread(image_path)
-        if img_bgr is None:
-            raise ValueError(f"Gagal membaca citra dengan OpenCV: {image_path}")
+        img_bgr = load_bgr_image(image_path)
 
         orig_h, orig_w = img_bgr.shape[:2]
         # RapidOCR mengharapkan input numpy ndarray dalam format BGR (OpenCV).

@@ -40,19 +40,32 @@ def build_vlm_prompt(
         "",
         "=== BATASAN KETAT (NEGATIVE CONSTRAINTS) ===",
         "- Pertanyaan HARUS berakar kuat pada konten visual gambar (wajib bergantung pada gambar, jangan menanyakan teori lepas yang bisa dijawab tanpa melihat gambar).",
-        "- Jangan mengarang subjek, angka, satuan, atau konteks tambahan (misalnya 'jumlah siswa') yang tidak tertera pada gambar.",
+        "- Gunakan bahasa soal IPA/Matematika sekolah Indonesia (SMP/SMA) yang lugas, singkat, dan komunikatif; hindari diksi kaku/non-sains seperti 'keabsahan', 'validitas', 'argumen kritis', atau 'konfigurasi'.",
+        "- Rujuk HANYA objek, label, huruf, atau angka yang benar-benar tampak pada gambar. Jangan menyebut 'panah', 'nomor 1', atau 'huruf A' bila tidak tertera di gambar, dan jangan mengarang angka nilai pada kunci jawaban jika gambar tidak mencantumkan angka.",
     ]
 
-    if level in ["C4", "C5"]:
+    if level == "C1":
         prompt_lines.append(
-            f"- DILARANG KERAS melakukan Pseudo-HOTS: Jangan menggunakan kata '{primary_kko}' "
-            "jika pertanyaan hanya menanyakan 'apa nama' atau menyebutkan bagian visual mentah (C1). "
-            "Tuntutan soal harus benar-benar menuntut penalaran tingkat tinggi!"
+            "- Fokus C1: tanyakan langsung nama bagian, organel, besaran, atau label yang tampak jelas di gambar (tanpa perhitungan, sebab-akibat, atau evaluasi)."
         )
-    elif level == "C1":
+    elif level == "C2":
         prompt_lines.append(
-            "- DILARANG menanyakan rumus perhitungan, analisis sebab-akibat, atau evaluasi. "
-            "Cukup tanyakan pengenalan/penyebutan nama elemen visual secara langsung."
+            "- Fokus C2: tanyakan fungsi bagian, arti simbol, tren grafik, atau sebab terjadinya fenomena sains yang tampak pada gambar."
+        )
+    elif level == "C3":
+        prompt_lines.append(
+            "- Fokus C3: jika gambar memuat angka besaran, terapkan rumus dengan data gambar; jika gambar tanpa angka, tanyakan penerapan rumus/konsep secara simbolik atau kualitatif tanpa mengarang angka."
+        )
+    elif level == "C4":
+        prompt_lines.append(
+            f"- Fokus C4 (DILARANG Pseudo-HOTS): jangan gunakan '{primary_kko}' hanya untuk menanyakan nama objek (C1). "
+            "Tuntut perbandingan dua elemen/kondisi nyata pada gambar atau hubungan sebab-akibat jika salah satu komponen berubah."
+        )
+    elif level == "C5":
+        prompt_lines.append(
+            f"- Fokus C5 (Gaya Soal Sains Indonesia, DILARANG Pseudo-HOTS): jangan gunakan '{primary_kko}' hanya untuk menanyakan nama objek (C1). "
+            "Minta siswa menilai tepat atau kelirunya suatu pernyataan, rancangan percobaan, pembacaan grafik, atau pembuktian berdasarkan bukti visual pada gambar "
+            "(mis. 'Evaluasilah apakah...', 'Nilailah ketepatan...', 'Buktikan apakah...'), tanpa memakai kata 'keabsahan' atau kalimat debat abstrak."
         )
 
     # Injeksi Feedback Koreksi jika berada pada putaran Closed-Loop
