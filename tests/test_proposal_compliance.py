@@ -343,8 +343,21 @@ class TestProposalCompliance(unittest.TestCase):
         pb5 = build_vlm_prompt("C5", "Kimia", use_cog_cot=False)
         self.assertIn("Gaya Soal Sains Indonesia", pa5)
         self.assertIn("Gaya Soal Sains Indonesia", pb5)
+        self.assertIn("self-contained", pa5)
+        self.assertIn("self-contained", pb5)
         self.assertNotIn("'ujilah keabsahan'", pa5)
         self.assertNotIn("'ujilah keabsahan'", pb5)
+
+    @unittest.skipUnless((ROOT_DIR / "data" / "datasets" / "train.jsonl").exists(), "Datasets absent.")
+    def test_dataset_clean_indonesian_mipa_style(self):
+        rx_stiff = re.compile(r"\b(?:ketidak)?keabsahan\b|\bvaliditas\b|argumen\s+kritis", re.I)
+        for rel in ("data/datasets/train.jsonl", "data/datasets/val.jsonl"):
+            rows = [json.loads(l) for l in (ROOT_DIR / rel).read_text(encoding="utf-8").splitlines() if l.strip()]
+            for r in rows:
+                self.assertIsNone(rx_stiff.search(r["question"]), f"Stiff C5 phrase in {rel}:{r['id']}")
+                self.assertFalse(r["question"][0].islower(), f"Lowercase start in {rel}:{r['id']}")
+                if r["subject"] == "Kimia" and "konsentrasi" in r["question"].lower():
+                    self.assertNotRegex(r["question"].lower(), r"\bsolusi\b", f"Kimia solusi in {rel}:{r['id']}")
 
 
 if __name__ == "__main__":

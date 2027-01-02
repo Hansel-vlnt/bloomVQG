@@ -64,8 +64,9 @@ def build_vlm_prompt(
     elif level == "C5":
         prompt_lines.append(
             f"- Fokus C5 (Gaya Soal Sains Indonesia, DILARANG Pseudo-HOTS): jangan gunakan '{primary_kko}' hanya untuk menanyakan nama objek (C1). "
-            "Minta siswa menilai tepat atau kelirunya suatu pernyataan, rancangan percobaan, pembacaan grafik, atau pembuktian berdasarkan bukti visual pada gambar "
-            "(mis. 'Evaluasilah apakah...', 'Nilailah ketepatan...', 'Buktikan apakah...'), tanpa memakai kata 'keabsahan' atau kalimat debat abstrak."
+            "Soal C5 WAJIB utuh/mandiri (self-contained): tuliskan ISI klaim, dugaan siswa, rancangan alat, atau kesimpulan spesifik yang harus dinilai langsung di dalam kalimat soal "
+            "(pola: 'Evaluasilah apakah [isi dugaan/klaim spesifik yang tampak pada gambar] sudah benar/tepat berdasarkan gambar!'). "
+            "DILARANG menulis frasa kosong seperti 'pernyataan tentang ... tersebut' tanpa menuliskan isi klaimnya, dan jangan memakai kata 'keabsahan'."
         )
 
     # Injeksi Feedback Koreksi jika berada pada putaran Closed-Loop
